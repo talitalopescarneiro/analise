@@ -1,0 +1,431 @@
+/* BTMEDYA Haber Merkezi V15 · 2026-10-04
+   Neden yeniden: V13 mobilde 13.900 px'ti; aynı haber iki üç bölümde
+   tekrar ediyor, kapağın üstüne ikinci bir HTML başlık biniyor, güncel
+   haberlerde "ARŞİVDEN BUGÜNE" yazıyor, kategori seçimi yalnız alttaki iki
+   listeyi değiştiriyordu. V14 ulusal kanalların sırasını izler (son haber
+   şeridi, numaralı manşet, sürmanşet, kategori blokları) ama marka kitinin
+   renkleri ve Anton manşet yazısıyla BTMEDYA'ya özgü kalır.
+   Hareket: kaydırmaya bağlı ilerleme çubuğu, kelime kelime açılan başlıklar,
+   görünür olunca beliren kartlar. prefers-reduced-motion hepsini kapatır. */
+@font-face{font-family:Anton;src:url(/assets/fonts/anton-tr.woff2) format('woff2');font-display:swap}
+:root{--hm-zemin:#050607;--hm-panel:#0b0f13;--hm-panel2:#10161c;--hm-yazi:#f4f7f8;--hm-soluk:#9aa6b0;--hm-cizgi:rgba(255,255,255,.1);
+  --hm-kirmizi:#e3141b;--hm-sari:#ffd400;--hm-lacivert:#0a2e70;--hm-camgobegi:#35d6ff;--hm-ust:62px;--hm-kenar:16px}
+@media(min-width:901px){:root{--hm-ust:72px;--hm-kenar:clamp(24px,4vw,64px)}}
+
+/* Kategori renkleri: kapak aracındaki KATEGORI_RENK ile aynı aile. */
+[data-kat=balikesir]{--kat:#64e4ff}[data-kat=gundem]{--kat:#ff4038}[data-kat=ekonomi]{--kat:#f2c14e}[data-kat=kultur]{--kat:#c77dff}
+[data-kat=egitim]{--kat:#50d6c8}[data-kat=saglik]{--kat:#ff7a6b}[data-kat=spor]{--kat:#65e6a4}[data-kat=teknoloji]{--kat:#5ca8ff}[data-kat=tumu]{--kat:#ffd400}
+[data-kat=turkiye]{--kat:#ffa24c}[data-kat=dunya]{--kat:#9fb4ff}[data-kat=yasam]{--kat:#ff8fc7}
+
+.hm{max-width:1440px;margin:0 auto;padding:calc(var(--hm-ust) + 14px) var(--hm-kenar) 72px;color:var(--hm-yazi)}
+.hm a{color:inherit;text-decoration:none}
+.hm img{display:block;max-width:100%;height:auto}
+.hm-gizli{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* Okuma ilerlemesi: destekleyen tarayıcıda saf CSS (scroll timeline), diğerlerinde JS --hm-oran yazar. */
+.hm-ilerleme{position:fixed;left:0;right:0;top:0;height:3px;z-index:140;pointer-events:none}
+.hm-ilerleme i{display:block;height:100%;background:linear-gradient(90deg,var(--hm-kirmizi),var(--hm-sari));transform-origin:0 50%;transform:scaleX(var(--hm-oran,0))}
+@supports (animation-timeline:scroll()){.hm-ilerleme i{animation:hm-ilerle linear both;animation-timeline:scroll(root)}}
+@keyframes hm-ilerle{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+
+/* Sayfa başı: tarih satırı + kelime kelime açılan Anton başlık. */
+.hm-bas{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px 24px;padding:6px 0 14px}
+.hm-tarih{display:flex;align-items:center;gap:8px;margin:0 0 6px;color:var(--hm-soluk);font:700 12px/1.3 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase}
+.hm-tarih i{width:8px;height:8px;border-radius:50%;background:var(--hm-kirmizi);box-shadow:0 0 0 0 rgba(227,20,27,.6);animation:hm-nabiz 2s infinite}
+@keyframes hm-nabiz{70%{box-shadow:0 0 0 9px rgba(227,20,27,0)}100%{box-shadow:0 0 0 0 rgba(227,20,27,0)}}
+.hm-baslik{margin:0;font:400 clamp(46px,13vw,128px)/.9 Anton,'Bricolage Grotesque',Impact,sans-serif;letter-spacing:.005em;text-transform:uppercase}
+.hm-kelime{display:inline-block;overflow:hidden;vertical-align:bottom;padding-top:.06em}
+.hm-kelime>span{display:inline-block;animation:hm-kelime .9s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i,0) * 110ms)}
+.hm-kelime.sari>span{color:var(--hm-sari)}
+@keyframes hm-kelime{from{transform:translateY(105%)}to{transform:none}}
+.hm-ozet{margin:0;max-width:34em;color:var(--hm-soluk);font:500 15px/1.55 Manrope,Inter,Arial,sans-serif}
+
+/* Kategori rayı: yapışkan, kaydırılabilir, etkin kategoride akan imleç. */
+.hm-ray{position:sticky;top:var(--hm-ust);z-index:60;margin:0 calc(var(--hm-kenar) * -1);width:auto;max-width:none;padding:0 var(--hm-kenar);background:rgba(5,6,7,.9);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid var(--hm-cizgi)}
+.hm-ray-iz{position:relative;display:flex;gap:4px;overflow-x:auto;scroll-snap-type:x proximity;scrollbar-width:none;-webkit-mask:linear-gradient(90deg,#000 88%,transparent);mask:linear-gradient(90deg,#000 88%,transparent)}
+.hm-ray-iz::-webkit-scrollbar{display:none}
+.hm-ray a{position:relative;flex:none;display:flex;align-items:center;gap:8px;min-height:48px;padding:0 13px;scroll-snap-align:start;color:#c7d0d8;font:400 17px/1 Anton,Impact,sans-serif;letter-spacing:.04em;text-transform:uppercase;transition:color .2s}
+.hm-ray a::before{content:'';width:7px;height:7px;border-radius:2px;background:var(--kat);transform:rotate(45deg)}
+.hm-ray a[aria-current=page],.hm-ray a:hover{color:#fff}
+.hm-ray a:focus-visible{outline:2px solid var(--hm-sari);outline-offset:-4px}
+.hm-imlec{position:absolute;left:0;bottom:0;height:3px;width:var(--w,0);background:var(--kat,var(--hm-sari));transform:translateX(var(--x,0));transition:transform .45s cubic-bezier(.2,.8,.2,1),width .45s cubic-bezier(.2,.8,.2,1),background .3s;border-radius:3px 3px 0 0}
+
+/* Son haber şeridi. Kırmızı etiket yalnız gerçekten son 3 saatte haber varsa "SON DAKİKA" der. */
+.hm-serit{display:flex;align-items:stretch;margin:14px 0 18px;border:1px solid var(--hm-cizgi);border-radius:8px;overflow:hidden;background:var(--hm-panel)}
+.hm-serit b{flex:none;display:flex;align-items:center;gap:7px;padding:0 12px;background:var(--hm-kirmizi);color:#fff;font:400 15px/1 Anton,Impact,sans-serif;letter-spacing:.06em}
+.hm-serit-pencere{flex:1;min-width:0;overflow:hidden;-webkit-mask:linear-gradient(90deg,transparent,#000 18px,#000 92%,transparent);mask:linear-gradient(90deg,transparent,#000 18px,#000 92%,transparent)}
+.hm-serit-iz{display:flex;width:max-content;animation:hm-akis var(--sure,60s) linear infinite}
+.hm-serit:hover .hm-serit-iz,.hm-serit:focus-within .hm-serit-iz{animation-play-state:paused}
+.hm-serit-iz a{display:flex;align-items:center;gap:10px;min-height:42px;padding:0 22px 0 4px;white-space:nowrap;font:600 14px/1.2 Manrope,Inter,Arial,sans-serif}
+.hm-serit-iz a time{color:var(--hm-sari);font:700 12px/1 'JetBrains Mono',ui-monospace,monospace}
+.hm-serit-iz a::after{content:'';width:5px;height:5px;margin-left:12px;border-radius:50%;background:#ffffff40}
+@keyframes hm-akis{to{transform:translateX(-50%)}}
+
+/* Manşet: kapakların kendisi manşet afişidir (başlık kapağa basılı); ikinci bir başlık katmanı yoktur. */
+.hm-manset{position:relative;margin:0 0 30px}
+.hm-manset-iz{display:grid;grid-auto-flow:column;grid-auto-columns:100%;overflow-x:auto;scroll-snap-type:x mandatory;scroll-behavior:smooth;overscroll-behavior-x:contain;scrollbar-width:none;border-radius:12px;background:#000}
+.hm-manset-iz::-webkit-scrollbar{display:none}
+.hm-manset-kart{scroll-snap-align:start;scroll-snap-stop:always;position:relative;display:block}
+.hm-manset-kart img{width:100%;aspect-ratio:16/9;object-fit:cover;background:var(--hm-panel)}
+.hm-manset-alt{display:flex;align-items:center;gap:10px;padding:11px 12px 12px;background:var(--hm-panel);border-top:3px solid var(--kat,var(--hm-kirmizi))}
+.hm-manset-alt p{flex:1;min-width:0;margin:0;color:#d8dee4;font:500 14px/1.4 Manrope,Inter,Arial,sans-serif;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.hm-sayac{display:grid;grid-template-columns:repeat(var(--adet,10),minmax(0,1fr));gap:4px;margin-top:8px}
+.hm-sayac button{position:relative;min-height:40px;border:0;border-radius:6px;background:var(--hm-panel2);color:#cbd3da;font:400 17px/1 Anton,Impact,sans-serif;cursor:pointer;overflow:hidden}
+.hm-sayac button[aria-current=true]{background:var(--hm-kirmizi);color:#fff}
+.hm-sayac button[aria-current=true]::after{content:'';position:absolute;left:0;bottom:0;height:3px;width:100%;background:var(--hm-sari);transform-origin:0 50%;animation:hm-sure var(--bekle,6s) linear both}
+.hm-manset.durdu .hm-sayac button::after{animation-play-state:paused}
+.hm-sayac button:focus-visible{outline:2px solid var(--hm-sari);outline-offset:2px}
+@keyframes hm-sure{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+
+/* Ortak etiketler. */
+.hm-kat{display:inline-flex;align-items:center;gap:6px;color:var(--kat,var(--hm-sari));font:800 11px/1 Manrope,Inter,Arial,sans-serif;letter-spacing:.12em;text-transform:uppercase}
+.hm-format{display:inline-flex;align-items:center;min-height:20px;padding:3px 6px;border:1px solid currentColor;border-radius:999px;color:var(--hm-soluk);font:800 8px/1 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;white-space:nowrap;opacity:.78}
+.hm-kat::before{content:'';width:12px;height:3px;background:currentColor}
+.hm-zaman{color:var(--hm-soluk);font:600 12px/1.2 'JetBrains Mono',ui-monospace,monospace;white-space:nowrap}
+.hm-kaynak{display:inline-block;padding:3px 6px;border-radius:4px;background:rgba(255,255,255,.08);color:#c9d2da;font:700 10px/1.2 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.05em;text-transform:uppercase}
+
+/* Sürmanşet: yatay kayan şerit (mobil), dört sütun (masaüstü). */
+.hm-bolum-bas{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 14px;padding-top:14px;border-top:1px solid var(--hm-cizgi)}
+.hm-bolum-bas h2{margin:0;display:flex;align-items:center;gap:10px;font:400 clamp(28px,7.4vw,46px)/1 Anton,Impact,sans-serif;letter-spacing:.01em;text-transform:uppercase}
+.hm-bolum-bas h2::before{content:'';width:6px;height:.86em;border-radius:2px;background:var(--kat,var(--hm-sari))}
+.hm-bolum-bas a{flex:none;display:inline-flex;align-items:center;min-height:44px;color:var(--kat,var(--hm-sari));font:800 13px/1 Manrope,Inter,Arial,sans-serif;letter-spacing:.06em}
+.hm-sur{margin:0 0 34px}
+.hm-sur-iz{display:grid;grid-auto-flow:column;grid-auto-columns:76%;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;margin:0 calc(var(--hm-kenar) * -1);padding:0 var(--hm-kenar) 4px;scroll-padding:0 var(--hm-kenar)}
+.hm-sur-iz::-webkit-scrollbar{display:none}
+@media(min-width:901px){.hm-sur-iz{grid-auto-flow:row;grid-template-columns:repeat(4,1fr);overflow:visible;margin:0;padding:0}}
+.hm-kart{scroll-snap-align:start;display:flex;flex-direction:column;gap:9px;min-width:0}
+.hm-kart figure{position:relative;margin:0;border-radius:10px;overflow:hidden;background:var(--hm-panel)}
+.hm-kart img{width:100%;aspect-ratio:4/3;object-fit:cover;transition:transform .6s cubic-bezier(.2,.8,.2,1)}
+.hm-kart:hover img{transform:scale(1.04)}
+.hm-kart figure .hm-kaynak{position:absolute;left:8px;bottom:8px;background:rgba(0,0,0,.72)}
+.hm-kart h3{margin:0;font:800 17px/1.3 Manrope,Inter,Arial,sans-serif;letter-spacing:-.01em;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.hm-kart:hover h3{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px;text-decoration-color:var(--kat,var(--hm-sari))}
+.hm-ust-bilgi{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;min-width:0}
+
+/* Kategori blokları: bir büyük haber + kompakt satırlar. */
+.hm-bloklar{display:grid;gap:38px}
+.hm-blok-ic{display:grid;gap:14px}
+@media(min-width:901px){.hm-bloklar{grid-template-columns:1fr 1fr;gap:48px 40px}.hm-blok-ic{grid-template-columns:1.1fr 1fr;align-items:start}}
+.hm-buyuk h3{font-size:clamp(20px,5.4vw,26px);line-height:1.18}
+.hm-buyuk img{aspect-ratio:16/10}
+.hm-satirlar{display:grid}
+.hm-satir{display:grid;grid-template-columns:96px minmax(0,1fr);gap:12px;align-items:start;padding:12px 0;border-bottom:1px solid var(--hm-cizgi)}
+.hm-satir:first-child{padding-top:0}
+.hm-satir img{width:96px;height:72px;border-radius:7px;object-fit:cover;background:var(--hm-panel)}
+.hm-satir h3{margin:0 0 6px;font:700 15px/1.32 Manrope,Inter,Arial,sans-serif;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.hm-satir:hover h3{color:var(--kat,var(--hm-sari))}
+
+/* Kategori sayfası (?kategori=): dev başlık + tüm haberler. */
+.hm-katsayfa{display:none}
+.hm.kategori-modu .hm-katsayfa{display:block}
+.hm.kategori-modu .hm-anasayfa{display:none}
+.hm-kat-bas{position:relative;margin:6px 0 22px;padding:22px 0 18px;border-bottom:1px solid var(--hm-cizgi);overflow:hidden}
+.hm-kat-bas h2{margin:0;font:400 clamp(56px,17vw,170px)/.86 Anton,Impact,sans-serif;text-transform:uppercase;color:var(--kat);letter-spacing:.005em}
+.hm-kat-bas h2 .hm-golge{display:block;color:transparent;-webkit-text-stroke:1px rgba(255,255,255,.22);margin-top:-.08em}
+.hm-kat-bas p{margin:12px 0 0;color:var(--hm-soluk);font:600 14px/1.4 Manrope,Inter,Arial,sans-serif}
+.hm-izgara{display:grid;grid-template-columns:1fr;gap:22px}
+@media(min-width:620px){.hm-izgara{grid-template-columns:repeat(2,1fr)}}
+@media(min-width:1100px){.hm-izgara{grid-template-columns:repeat(3,1fr)}}
+.hm-bos{padding:28px;border:1px dashed var(--hm-cizgi);border-radius:10px;color:var(--hm-soluk)}
+
+/* Arşiv (2024): statik HTML, görselli. */
+.hm-arsiv{margin-top:44px}
+.hm-arsiv-arac{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0 0 14px}
+.hm-arsiv-arac input{flex:1;min-width:220px;min-height:46px;padding:0 14px;border:1px solid var(--hm-cizgi);border-radius:8px;background:var(--hm-panel);color:#fff;font:500 15px Manrope,Inter,Arial,sans-serif}
+.hm-arsiv-arac input:focus-visible{outline:2px solid var(--hm-sari);outline-offset:1px}
+.hm-arsiv-izgara{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 12px}
+@media(min-width:900px){.hm-arsiv-izgara{grid-template-columns:repeat(4,1fr);gap:24px 18px}}
+.hm-arsiv-izgara .hm-kart h3{font-size:14.5px}
+.hm-arsiv-izgara .hm-kart img{aspect-ratio:1}
+
+/* Haber gönder + ilkeler. */
+.hm-ihbar{display:grid;gap:14px;margin:48px 0 0;padding:24px 20px;border-radius:14px;background:linear-gradient(135deg,#0a2e70,#05101f 70%);border:1px solid rgba(53,214,255,.25)}
+.hm-ihbar h2{margin:0;font:400 clamp(30px,8vw,52px)/1 Anton,Impact,sans-serif;text-transform:uppercase}
+.hm-ihbar p{margin:0;color:#c6d3df;font:500 15px/1.55 Manrope,Inter,Arial,sans-serif;max-width:40em}
+.hm-ihbar a{justify-self:start;display:inline-flex;align-items:center;min-height:48px;padding:0 18px;border-radius:10px;background:var(--hm-sari);color:#0a0a0a;font:800 15px/1 Manrope,Inter,Arial,sans-serif}
+.hm-ilkeler{display:grid;grid-template-columns:repeat(2,1fr);gap:1px;margin:24px 0 0;background:var(--hm-cizgi);border:1px solid var(--hm-cizgi);border-radius:12px;overflow:hidden}
+@media(min-width:900px){.hm-ilkeler{grid-template-columns:repeat(4,1fr)}}
+.hm-ilkeler div{padding:16px;background:var(--hm-zemin)}
+.hm-ilkeler b{display:block;margin-bottom:6px;font:400 19px/1 Anton,Impact,sans-serif;text-transform:uppercase;color:var(--hm-sari)}
+.hm-ilkeler span{color:var(--hm-soluk);font:500 13px/1.5 Manrope,Inter,Arial,sans-serif}
+
+/* Görünür olunca beliren kartlar: yalnız JS hazırsa (html.hm-hareket). */
+.hm-hareket .hm-gor{opacity:0;transform:translateY(22px);transition:opacity .7s ease,transform .7s cubic-bezier(.2,.8,.2,1);transition-delay:calc(var(--s,0) * 70ms)}
+.hm-hareket .hm-gor.gorundu{opacity:1;transform:none}
+
+@media(prefers-reduced-motion:reduce){
+  .hm *,.hm-ilerleme i{animation:none!important;transition:none!important}
+  .hm-hareket .hm-gor{opacity:1;transform:none}
+  .hm-serit-pencere{overflow-x:auto}
+  .hm-manset-iz{scroll-behavior:auto}
+}
+
+/* JS çalışmazsa manşet yerine en yeni haberlerin düz listesi (arama motoru ve eski tarayıcı). */
+.hm-yedek{margin:0;padding:18px;border:1px solid var(--hm-cizgi);border-radius:12px;background:var(--hm-panel);display:grid;gap:10px;font:700 16px/1.35 Manrope,Inter,Arial,sans-serif}
+.hm-yedek a:hover{color:var(--hm-sari)}
+/* Yatay şeritte ekran dışındaki kart dikey kaydırmada hiç kesişmez; belirme efekti burada yok. */
+.hm-hareket .hm-sur-iz .hm-gor{opacity:1;transform:none}
+
+/* Masaüstü üst ızgara: manşet + saatli son haber akışı. */
+.hm-akis{display:none}
+@media(min-width:1100px){
+  .hm-ust-izgara{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(300px,1fr);gap:28px;align-items:start;margin-bottom:30px}
+  .hm-ust-izgara .hm-manset{margin:0}
+  .hm-akis{display:block;position:sticky;top:calc(var(--hm-ust) + 64px);padding:16px 18px;border:1px solid var(--hm-cizgi);border-radius:12px;background:var(--hm-panel)}
+  .hm-akis h2{margin:0 0 6px;font:400 26px/1 Anton,Impact,sans-serif;text-transform:uppercase;color:var(--hm-sari)}
+  .hm-akis ol{list-style:none;margin:0;padding:0;counter-reset:a}
+  .hm-akis li{border-bottom:1px solid var(--hm-cizgi)}
+  .hm-akis li:last-child{border-bottom:0}
+  .hm-akis a{display:grid;grid-template-columns:52px 1fr;gap:2px 10px;padding:11px 0}
+  .hm-akis time{grid-row:span 2;color:var(--hm-kirmizi);font:700 14px/1.3 'JetBrains Mono',ui-monospace,monospace}
+  .hm-akis b{font:700 14.5px/1.35 Manrope,Inter,Arial,sans-serif;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .hm-akis a:hover b{color:var(--hm-sari)}
+}
+@media(min-width:901px){.hm-ray{margin:0;padding:0 8px;border:1px solid var(--hm-cizgi);border-radius:10px}}
+
+/* Yayın saati: tarih satırının sonunda, kanal ekranı köşe saati. */
+.hm-saat{margin-left:4px;padding:3px 7px;border-radius:4px;background:var(--hm-kirmizi);color:#fff;font:700 12px/1 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.06em}
+.hm-saat:empty{display:none}
+
+/* Blok numarası: başlığın solunda dergi dizgisi gibi kontur Anton rakam. */
+.hm-bolum-bas>div{display:flex;align-items:baseline;gap:10px;min-width:0}
+.hm-no{font:400 clamp(34px,9vw,52px)/.9 Anton,Impact,sans-serif;color:transparent;-webkit-text-stroke:1.2px var(--kat,#fff);opacity:.85}
+
+/* Kaydırmayla akan dev yazı şeridi: sayfa aşağı indikçe yazı sola kayar
+   (scroll-driven animation). Desteklemeyen tarayıcıda durağan kalır. */
+.hm-akan{margin:6px calc(var(--hm-kenar) * -1) 30px;overflow:hidden;white-space:nowrap;pointer-events:none}
+.hm-akan span{display:inline-block;padding-left:4vw;font:400 clamp(64px,19vw,190px)/1 Anton,Impact,sans-serif;text-transform:uppercase;color:transparent;-webkit-text-stroke:1.2px rgba(255,212,0,.38)}
+@supports (animation-timeline:view()){
+  .hm-akan span{animation:hm-kay linear both;animation-timeline:view();animation-range:entry 0% exit 100%}
+}
+@keyframes hm-kay{from{transform:translateX(0)}to{transform:translateX(-55%)}}
+.hm.kategori-modu .hm-akan{display:none}
+@media(prefers-reduced-motion:reduce){.hm-akan span{animation:none!important}}
+
+/* Mobil sadelik (V14.1). Neden: mobilde ray, şerit, iki kayan yazı, blok
+   başına beş haber ve açıklama paragrafı aynı anda göz için yarışıyordu.
+   Kategoriler hamburger çekmeceye taşındı; her blok bir büyük + iki satır
+   haber gösterir, gerisi "Tümü" sayfasında. */
+.hm-katdugme{display:none}
+@media(max-width:720px){
+  .hm-ozet{display:none}
+  .hm-bas{padding-bottom:8px}
+  .hm-baslik{font-size:clamp(30px,9.4vw,40px)}
+  .hm-ray{display:flex;align-items:stretch}
+  .hm-katdugme{display:flex;align-items:center;justify-content:center;flex:none;width:46px;min-height:48px;margin-right:2px;padding:0;border:0;border-right:1px solid var(--hm-cizgi);background:none;color:#fff;cursor:pointer}
+  .hm-katdugme>span:not(.hm-hamburger),.hm-katdugme b{display:none}
+  .hm-ray-iz{flex:1;min-width:0}
+  .hm-ray a{min-height:48px;padding:0 11px;gap:7px;font-size:15px}
+  .hm-ray a::before{width:6px;height:6px}
+  .hm-kat-bas{margin:2px 0 14px;padding:12px 0 12px}
+  .hm-kat-bas h2{font-size:clamp(40px,12.5vw,58px)}
+  .hm-kat-bas h2 .hm-golge{display:none}
+  .hm-katdugme:focus-visible{outline:2px solid var(--hm-sari);outline-offset:2px}
+  .hm-hamburger{display:grid;gap:4px;width:22px}
+  .hm-hamburger i{display:block;height:2px;border-radius:2px;background:var(--hm-sari)}
+  .hm-hamburger i:nth-child(2){width:70%}
+  .hm-akan{display:none}
+  .hm-serit{margin:12px 0 14px}
+  .hm-satirlar .hm-satir:nth-child(n+3){display:none}
+  .hm-bloklar{gap:30px}
+  .hm-kart .hm-kaynak{font-size:9px}
+  .hm-manset-alt p{-webkit-line-clamp:1}
+  .hm-ilkeler{display:none}
+}
+/* Çekmece: tam ekran, büyük dokunma alanı, kategori rengiyle. */
+@keyframes hm-cek{from{opacity:0;transform:translateY(-12px)}to{opacity:1;transform:none}}
+/* styles.css body'nin doğrudan çocuklarına position:relative ve z-index:1
+   veriyor (gren katmanının üstünde dursunlar diye); çekmece body'ye
+   taşındığı için bunu açıkça ezer. */
+
+/* Server-rendered clean category pages: focus the reader on the selected desk. */
+.hm.kategori-modu .hm-arsiv,.hm.kategori-modu>.hm-akan{display:none}
+.hm-kat-sunucu-izgara{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px 18px}
+.hm-kat-sunucu-kart{min-width:0}
+.hm-kat-sunucu-kart .hm-kart{height:100%}
+.hm-kat-spot{margin:0;color:var(--hm-soluk);font:500 13px/1.5 Manrope,Inter,Arial,sans-serif;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.hm-kat-kaynak{margin-top:36px}
+@media(max-width:900px){.hm-kat-sunucu-izgara{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){.hm-kat-sunucu-izgara{grid-template-columns:1fr;gap:24px}.hm-kat-kaynak{display:grid!important;grid-template-columns:1fr!important;gap:14px!important}}
+
+
+/* BTMEDYA NEWSROOM 2026-10-08 */
+:root{--hm-news-red:#e30613;--hm-news-red-dark:#b9040f;--hm-news-black:#090a0c;--hm-news-white:#fff;--hm-news-paper:#f4f5f7;--hm-news-ink:#101317;--hm-news-blue:#0b4fa8;--hm-news-yellow:#ffd400}
+.hm-anasayfa{display:grid;gap:0}
+.hm-reklam{position:relative;display:flex;align-items:center;justify-content:center;gap:14px;min-height:90px;margin:0 0 18px;background:#eceff2;border:1px solid #d9dde1;color:#7a8086;font:700 10px/1 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.14em;text-transform:uppercase;text-align:center}
+.hm-reklam span{position:absolute;left:10px;top:7px;font-size:9px;color:#9aa0a6}.hm-reklam div{font:600 13px/1.2 Manrope,Inter,Arial,sans-serif;letter-spacing:.02em;text-transform:none;color:#8d9399}
+.hm-reklam-ust{min-height:110px;margin-top:8px}.hm-reklam-ara{min-height:76px;margin:4px 0 32px}.hm-reklam-alt{min-height:130px;margin:42px 0 10px}.hm-reklam-yan{min-height:250px;margin:20px 0 0}
+.hm-manset-bolum{margin:0 0 34px;background:var(--hm-news-white);border-top:5px solid var(--hm-news-red);border-bottom:1px solid #dfe2e5;color:var(--hm-news-ink)}
+.hm-manset-bolum-balik{border-top-color:var(--hm-news-blue)}
+.hm-manset-bolum-bas{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;padding:12px 0 10px;border-bottom:1px solid #dfe2e5}
+.hm-manset-bolum-bas>div{display:flex;align-items:center;gap:12px;min-width:0}
+.hm-manset-bolum-bas h2{margin:0;font:400 clamp(27px,5vw,48px)/.96 Anton,Impact,sans-serif;letter-spacing:.015em;color:#121418}
+.hm-manset-no{font:400 clamp(29px,5vw,48px)/1 Anton,Impact,sans-serif;color:transparent;-webkit-text-stroke:1px var(--hm-news-red);opacity:.75}.hm-manset-bolum-balik .hm-manset-no{-webkit-text-stroke-color:var(--hm-news-blue)}
+.hm-manset-canli{width:9px;height:9px;border-radius:50%;background:var(--hm-news-red);box-shadow:0 0 0 5px rgba(227,6,19,.10)}
+.hm-manset-tarih{flex:none;color:#7b838b;font:800 10px/1.2 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.10em}
+.hm-manset-desk{padding:18px 0 20px}.hm-manset-grid{display:grid;grid-template-columns:minmax(0,2.02fr) minmax(300px,.98fr);gap:22px}
+.hm-manset-buyuk{display:block;background:#101318;color:#fff}.hm-manset-buyuk figure{position:relative;margin:0;overflow:hidden;aspect-ratio:16/9;background:#111}.hm-manset-buyuk img{width:100%;height:100%;object-fit:cover;transition:transform .55s ease}.hm-manset-buyuk:hover img{transform:scale(1.025)}
+.hm-manset-karartma{position:absolute;inset:30% 0 0;background:linear-gradient(180deg,transparent 0%,rgba(0,0,0,.16) 22%,rgba(0,0,0,.88) 100%)}
+.hm-manset-etiket{position:absolute;top:12px;left:12px;padding:6px 9px;background:var(--hm-news-red);color:#fff;font:800 10px/1 Manrope,Inter,Arial,sans-serif;letter-spacing:.10em;text-transform:uppercase}.hm-manset-bolum-balik .hm-manset-etiket{background:var(--hm-news-blue)}
+.hm-manset-buyuk figcaption{position:absolute;left:0;right:0;bottom:0;padding:18px 20px 18px}.hm-manset-buyuk figcaption small{display:block;margin-bottom:8px;color:#d6dce2;font:800 10px/1 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase}
+.hm-manset-buyuk h3{margin:0;color:#fff;font:800 clamp(27px,4vw,44px)/1.06 Manrope,Inter,Arial,sans-serif;letter-spacing:-.025em}.hm-manset-buyuk p{margin:9px 0 0;max-width:62ch;color:#e2e7eb;font:500 14px/1.42 Manrope,Inter,Arial,sans-serif;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.hm-manset-yan{display:grid;align-content:start}.hm-manset-yan-kart{display:grid;grid-template-columns:112px minmax(0,1fr);gap:12px;padding:11px 0;border-bottom:1px solid #dfe2e5;color:#111418}.hm-manset-yan-kart:first-child{padding-top:0}.hm-manset-yan-kart:last-child{border-bottom:0}
+.hm-manset-yan-kart figure{margin:0;width:112px;height:84px;overflow:hidden;background:#edf0f3}.hm-manset-yan-kart img{width:100%;height:100%;object-fit:cover;transition:transform .4s ease}.hm-manset-yan-kart:hover img{transform:scale(1.04)}
+.hm-manset-yan-kart>span{display:grid;align-content:start;gap:4px;min-width:0}.hm-manset-yan-kart .hm-kat{font-size:9px;color:var(--hm-news-red)}.hm-manset-bolum-balik .hm-manset-yan-kart .hm-kat{color:var(--hm-news-blue)}.hm-manset-yan-kart .hm-zaman{color:#8a9199;font-size:10px}
+.hm-manset-yan-kart h3{margin:0;font:800 15px/1.28 Manrope,Inter,Arial,sans-serif;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.hm-manset-yan-kart:hover h3{color:var(--hm-news-red)}.hm-manset-bolum-balik .hm-manset-yan-kart:hover h3{color:var(--hm-news-blue)}
+.hm-haber-yardimci{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(300px,.75fr);gap:28px;align-items:start;margin-bottom:34px}.hm-haber-yardimci .hm-sur{margin:0}.hm-haber-yardimci .hm-akis{display:block;position:static;padding:16px 18px;border:1px solid #dde1e5;border-radius:8px;background:var(--hm-news-paper);color:#111418}.hm-haber-yardimci .hm-akis h2{color:var(--hm-news-red)}
+@media(max-width:1000px){.hm-manset-grid,.hm-haber-yardimci{grid-template-columns:1fr}.hm-haber-yardimci .hm-akis{display:block}}
+@media(max-width:720px){.hm-reklam-ust{min-height:72px}.hm-reklam-ust div{font-size:11px}.hm-reklam-ara{min-height:62px;margin-bottom:24px}.hm-reklam-alt{min-height:90px}.hm-manset-bolum{margin-bottom:26px}.hm-manset-bolum-bas{align-items:flex-start;flex-direction:column;gap:5px}.hm-manset-bolum-bas h2{font-size:clamp(25px,8vw,34px)}.hm-manset-tarih{font-size:8px;padding-left:50px}.hm-manset-desk{padding-top:12px}.hm-manset-grid{gap:10px}.hm-manset-buyuk figure{aspect-ratio:4/3}.hm-manset-buyuk figcaption{padding:15px 13px 14px}.hm-manset-buyuk h3{font-size:clamp(22px,7.2vw,30px);line-height:1.08}.hm-manset-buyuk p{font-size:12px;-webkit-line-clamp:2}.hm-manset-yan-kart{grid-template-columns:96px minmax(0,1fr);gap:10px;padding:10px 0}.hm-manset-yan-kart figure{width:96px;height:72px}.hm-manset-yan-kart h3{font-size:14px;-webkit-line-clamp:3}.hm-manset-yan-kart .hm-kat{font-size:8px}.hm-haber-yardimci{gap:18px}}
+
+
+/* 2026-10-08 · Haber paneli: BTMEDYA üç ana yol hamburger sistemi */
+
+/* ===== 2026-10-08 BTMEDYA Haber Merkezi / Balıkesir-first redesign ===== */
+.hm-anasayfa{background:#07090c;color:#f5f7f8}
+.hm-reklam{border-color:rgba(255,255,255,.1);background:#0c0f13}
+.hm-reklam span{letter-spacing:.16em}
+.hm-manset-bolum{margin-top:clamp(34px,5vw,72px)}
+.hm-manset-bolum-bas{display:flex;justify-content:space-between;align-items:end;gap:20px;border-top:2px solid #f4f5f6;padding-top:14px;margin-bottom:18px}
+.hm-manset-bolum-bas h2{font-family:Anton,Impact,sans-serif;letter-spacing:.02em;font-size:clamp(28px,4.2vw,62px);line-height:.95;margin:0}
+.hm-manset-bolum-balik .hm-manset-bolum-bas{border-top-color:#d7ff2f}
+.hm-manset-bolum-balik .hm-manset-bolum-bas h2{font-size:clamp(34px,5.8vw,82px)}
+.hm-manset-canli{display:inline-block;width:9px;height:9px;background:#d7ff2f;border-radius:50%;margin:0 9px 4px 0;box-shadow:0 0 16px rgba(215,255,47,.8)}
+.hm-manset-tarih{font-size:11px;letter-spacing:.16em;text-transform:uppercase;opacity:.62}
+.hm-manset-ana .hm-manset-grid{grid-template-columns:minmax(0,1.6fr) minmax(280px,.75fr)}
+.hm-manset-buyuk figure{aspect-ratio:16/9}
+.hm-manset-buyuk figcaption h3{font-size:clamp(30px,4.5vw,66px);max-width:900px}
+.hm-manset-yan-kart{min-height:0}
+.hm-manset-turkiye .hm-manset-grid{grid-template-columns:minmax(0,1.15fr) minmax(260px,.85fr)}
+.hm-manset-turkiye .hm-manset-buyuk figcaption h3{font-size:clamp(25px,3.2vw,48px)}
+.hm-sunum{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(300px,.9fr);margin:clamp(34px,5vw,72px) 0;padding:1px;background:linear-gradient(135deg,#d7ff2f,rgba(255,255,255,.12) 45%,rgba(255,255,255,.03));}
+.hm-sunum-medya{background:#0b0e12;min-height:330px;padding:10px}
+.hm-sunum-placeholder{height:100%;min-height:310px;display:flex;flex-direction:column;justify-content:flex-end;padding:clamp(24px,4vw,48px);background:radial-gradient(circle at 65% 35%,rgba(215,255,47,.16),transparent 30%),linear-gradient(135deg,#171b20,#080a0d);position:relative;overflow:hidden}
+.hm-sunum-placeholder:before{content:"BT";position:absolute;right:-10px;top:-45px;font-family:Anton,Impact,sans-serif;font-size:230px;line-height:1;color:rgba(255,255,255,.035)}
+.hm-sunum-live{font-size:10px;letter-spacing:.18em;color:#d7ff2f;margin-bottom:12px}
+.hm-sunum-placeholder strong{font-family:Anton,Impact,sans-serif;font-size:clamp(32px,5vw,68px);line-height:.92;max-width:600px}
+.hm-sunum-placeholder small{margin-top:16px;opacity:.6}
+.hm-sunum-copy{background:#0b0e12;padding:clamp(28px,5vw,64px);display:flex;flex-direction:column;justify-content:center}
+.hm-eyebrow{font-size:11px;letter-spacing:.18em;color:#d7ff2f;font-weight:700}
+.hm-sunum-copy h2{font-family:Anton,Impact,sans-serif;font-size:clamp(36px,5vw,72px);line-height:.92;margin:12px 0 20px}
+.hm-sunum-copy p{max-width:560px;color:#b7bdc4;line-height:1.7}
+.hm-sunum-meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
+.hm-sunum-meta span{border:1px solid rgba(255,255,255,.12);padding:7px 9px;font-size:10px;letter-spacing:.08em;text-transform:uppercase}
+.hm-haber-yardimci{margin-top:clamp(42px,6vw,90px)}
+.hm-haber-yardimci .hm-sur{border-top:2px solid #fff}
+.hm-haber-yardimci .hm-akis{border-top:2px solid #d7ff2f}
+.hm-bolum-bas .hm-no{font-family:Anton,Impact,sans-serif;color:#d7ff2f;margin-right:12px}
+.hm-bolum-bas{display:flex;align-items:baseline;justify-content:space-between;gap:18px}
+.hm-bolum-bas>span{font-size:10px;letter-spacing:.14em;opacity:.5}
+@media(max-width:760px){
+ .hm-manset-bolum-bas{align-items:flex-start;flex-direction:column;gap:8px}
+ .hm-manset-ana .hm-manset-grid,.hm-manset-turkiye .hm-manset-grid{grid-template-columns:1fr}
+ .hm-manset-ana .hm-manset-buyuk figcaption h3{font-size:clamp(30px,10vw,48px)}
+ .hm-sunum{grid-template-columns:1fr}
+ .hm-sunum-medya{min-height:260px}
+ .hm-sunum-placeholder{min-height:240px}
+ .hm-manset-yan{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+ .hm-manset-yan-kart{display:block}
+ .hm-manset-yan-kart img{aspect-ratio:1/1;object-fit:cover}
+}
+
+/* 10 Ekim: CNN Türk düzeni numaralı manşet (haberler-akisi.js numaraliManset). */
+.hm-mt{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(260px,.9fr);gap:16px;align-items:start}
+.hm-mt-sahne{min-width:0;background:#0d1015}
+.hm-mt-slaytlar{position:relative;aspect-ratio:16/9;overflow:hidden;background:#111}
+.hm-mt-slayt{position:absolute;inset:0;opacity:0;visibility:hidden;transition:opacity .45s ease,visibility 0s .45s}
+.hm-mt-slayt.is-acik{opacity:1;visibility:visible;transition:opacity .45s ease}
+.hm-mt-slayt img{width:100%;height:100%;object-fit:cover;display:block}
+.hm-mt-numaralar{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));background:#0d1015}
+.hm-mt-no{min-height:44px;border:0;border-top:3px solid transparent;background:transparent;color:#aab3bd;font:800 15px/1 Manrope,Inter,Arial,sans-serif;cursor:pointer;transition:background .2s ease,color .2s ease,border-color .2s ease}
+.hm-mt-no:hover,.hm-mt-no:focus-visible{color:#fff;background:#1a2029;outline:none}
+.hm-mt-no.is-acik{color:#fff;background:var(--hm-news-red,#e3141b);border-top-color:#fff}
+.hm-mt-yan{display:grid;gap:16px}
+.hm-mt-yan-kart{display:block;aspect-ratio:16/9;overflow:hidden;background:#111}
+.hm-mt-yan-kart img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .4s ease}
+.hm-mt-yan-kart:hover img{transform:scale(1.03)}
+@media(max-width:1000px){.hm-mt{grid-template-columns:1fr}.hm-mt-yan{grid-template-columns:1fr 1fr}}
+@media(max-width:560px){.hm-mt-numaralar{grid-template-columns:repeat(8,minmax(40px,1fr))}.hm-mt-no{min-height:44px;font-size:14px}.hm-mt-yan{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.hm-mt-slayt,.hm-mt-slayt.is-acik{transition:none}}
+
+/* Kategori sistemi v3 (10 Ekim): sayfa yolu, konu çipleri, bölüm manşeti,
+   diğer bölümler. Sunucu HTML'i ve haberler-akisi.js aynı sınıfları üretir. */
+.hm-kat-yol{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:14px 0 0;color:var(--hm-soluk);font:700 11px/1.3 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.1em;text-transform:uppercase}
+.hm-kat-yol a{display:inline-flex;align-items:center;min-height:32px;color:var(--hm-soluk);text-decoration:none}
+.hm-kat-yol a:hover,.hm-kat-yol a:focus-visible{color:#fff}
+.hm-kat-yol [aria-current]{color:var(--kat,var(--hm-sari))}
+.hm-kat-konular{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 calc(var(--hm-kenar) * -1) 20px;padding:2px var(--hm-kenar) 4px}
+.hm-kat-konular::-webkit-scrollbar{display:none}
+.hm-kat-konular a,.hm-kat-konular button{flex:none;display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border:1px solid var(--hm-cizgi);border-radius:999px;background:var(--hm-panel);color:#dfe5ea;font:700 13px/1 Manrope,Inter,Arial,sans-serif;text-decoration:none;cursor:pointer;transition:background .2s,color .2s,border-color .2s}
+.hm-kat-konular small{color:var(--hm-soluk);font:700 11px/1 'JetBrains Mono',ui-monospace,monospace}
+.hm-kat-konular a:hover,.hm-kat-konular button:hover{border-color:var(--kat,var(--hm-sari))}
+.hm-kat-konular [aria-current=page],.hm-kat-konular [aria-pressed=true]{background:var(--kat,var(--hm-sari));border-color:transparent;color:#07090b}
+.hm-kat-konular [aria-current=page] small,.hm-kat-konular [aria-pressed=true] small{color:rgba(7,9,11,.7)}
+.hm-kat-konular a:focus-visible,.hm-kat-konular button:focus-visible{outline:2px solid var(--hm-sari);outline-offset:2px}
+.hm-kat-manset{margin:0 0 28px}
+.hm-kat-manset a{display:grid;gap:14px;color:inherit;text-decoration:none}
+.hm-kat-manset figure{position:relative;margin:0;border-radius:12px;overflow:hidden;background:var(--hm-panel);box-shadow:inset 0 -4px 0 var(--kat,var(--hm-sari))}
+.hm-kat-manset img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;transition:transform .7s cubic-bezier(.2,.8,.2,1)}
+.hm-kat-manset a:hover img{transform:scale(1.025)}
+.hm-kat-manset figure .hm-kaynak{position:absolute;left:10px;bottom:12px;background:rgba(0,0,0,.72)}
+.hm-kat-manset h3{margin:10px 0 8px;font:800 clamp(22px,3.1vw,38px)/1.14 Manrope,Inter,Arial,sans-serif;letter-spacing:-.02em;text-wrap:balance}
+.hm-kat-manset a:hover h3{text-decoration:underline;text-decoration-thickness:3px;text-underline-offset:5px;text-decoration-color:var(--kat,var(--hm-sari))}
+.hm-kat-manset p{margin:0;color:var(--hm-soluk);font:500 15px/1.55 Manrope,Inter,Arial,sans-serif;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+@media(min-width:900px){.hm-kat-manset a{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);align-items:center;gap:30px}}
+.hm-kat-diger{margin:42px 0 0;padding-top:18px;border-top:1px solid var(--hm-cizgi)}
+.hm-kat-diger strong{display:block;margin-bottom:12px;color:var(--hm-sari);font:800 10px/1 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.18em;text-transform:uppercase}
+.hm-kat-diger div{display:flex;flex-wrap:wrap;gap:8px}
+.hm-kat-diger a{display:inline-flex;align-items:center;gap:9px;min-height:44px;padding:0 14px;border:1px solid var(--hm-cizgi);border-radius:8px;color:#fff;font:400 16px/1 Anton,Impact,sans-serif;letter-spacing:.04em;text-transform:uppercase;text-decoration:none;transition:border-color .2s}
+.hm-kat-diger a::before{content:'';width:7px;height:7px;border-radius:2px;background:var(--kat);transform:rotate(45deg)}
+.hm-kat-diger a:hover,.hm-kat-diger a:focus-visible{border-color:var(--kat)}
+[data-hm-katsayfa] [data-konu][hidden]{display:none!important}
+/* Bölüm sayfasında odak bölümde: üst başlık küçülür, açıklama gizlenir. */
+.hm.kategori-modu .hm-baslik{font-size:clamp(30px,4.2vw,58px)}
+.hm.kategori-modu .hm-ozet{display:none}
+@media(min-width:721px){.hm-kat-bas h2{font-size:clamp(56px,9vw,128px)}}
+@media(max-width:720px){
+  /* Mobil ilk ekran içerikle başlar: satılmamış 970×250 yer tutucu gizlenir
+     (ulusal yayıncılar mobilde ilk ekranı habere ayırır). Akış içi alan kalır. */
+  .hm-reklam.hm-reklam-ust{display:none}
+  .hm-kat-manset{margin-bottom:22px}
+  .hm-kat-manset a{gap:10px}
+  .hm-kat-manset h3{font-size:22px;line-height:1.2}
+  .hm-kat-manset p{font-size:14px;-webkit-line-clamp:2}
+  .hm-kat-diger a{font-size:15px;min-height:42px;padding:0 12px}
+}
+@media(prefers-reduced-motion:reduce){.hm-kat-manset img{transition:none}}
+
+/* Türkiye manşeti: görsel üstte, başlık altta. Başlık kapak görselinin
+   üstüne bindiğinde grafik kapaklardaki rakam/alt satırla ve kategori
+   etiketiyle çakışıyordu (10 Ekim; mobilde iki başlık üst üste). */
+.hm .hm-manset-buyuk figure{aspect-ratio:auto}
+.hm .hm-manset-buyuk img{display:block;height:auto;aspect-ratio:16/9}
+.hm .hm-manset-buyuk .hm-manset-karartma{display:none}
+.hm .hm-manset-buyuk figcaption{position:static;padding:16px 20px 20px;background:#101318;border-top:3px solid var(--kat,var(--hm-kirmizi))}
+.hm .hm-manset-buyuk figcaption h3{font-size:clamp(24px,2.6vw,38px);line-height:1.12}
+@media(max-width:720px){
+  .hm .hm-manset-buyuk figcaption{padding:13px 14px 16px}
+  .hm .hm-manset-buyuk figcaption h3{font-size:clamp(22px,6.4vw,28px);line-height:1.16}
+}
+
+/* Altbilgide telefon ile alan adı bitişik yazılıyordu ("…10 29btmedya.com.tr"). */
+.final-footer .footer-contact{display:flex;flex-wrap:wrap;gap:4px 18px}
+
+/* Yükleme sırasında yer ayır (11 Ekim, ölçüm: mobilde CLS 0.519). Şerit boşken
+   2 px'ti, dolunca 44 px oluyordu; manşet kutuları "yükleniyor" yazısıyla 92 px
+  başlayıp 600-780 px'e çıkıyordu ve altındaki her şeyi itiyordu. Dinamik içerik
+  beklenirken ölçülü bir yer ayrılır; içerik gelmezse sayfa boş görünmez. */
+.hm-serit:empty{box-sizing:border-box;min-height:44px}
+.hm-manset-bolum-balik .hm-manset-desk:has(>.hm-yedek){min-height:180px}
+.hm-manset-turkiye .hm-manset-desk:has(>.hm-yedek){min-height:180px}
+@media (min-width:481px){
+  .hm-manset-bolum-balik .hm-manset-desk:has(>.hm-yedek){min-height:220px}
+  .hm-manset-turkiye .hm-manset-desk:has(>.hm-yedek){min-height:220px}
+}
+@media (min-width:900px){
+  .hm-manset-bolum-balik .hm-manset-desk:has(>.hm-yedek){min-height:260px}
+  .hm-manset-turkiye .hm-manset-desk:has(>.hm-yedek){min-height:260px}
+}
+@media (min-width:1200px){
+  .hm-manset-bolum-balik .hm-manset-desk:has(>.hm-yedek){min-height:300px}
+  .hm-manset-turkiye .hm-manset-desk:has(>.hm-yedek){min-height:300px}
+}

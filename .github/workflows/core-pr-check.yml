@@ -1,0 +1,50 @@
+name: BTMEDYA Core PR Check
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "migrations/**"
+      - "tools/site-os-migration-test.py"
+      - "tools/admin-giris-testi.mjs"
+      - "public/admin/agency-os/**"
+      - "public/home.js"
+      - "public/kategori-menu.js"
+      - "public/data/youtube-portfoy.json"
+      - "wrangler.toml"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Node syntax
+        run: |
+          set -euo pipefail
+          node --check src/worker.js
+          node --check src/windsor-analytics.js
+          node --check src/btmedya-core.js
+          node --check src/metricool-scheduler.js
+          node --check src/sosyal-otomasyon.js
+          node --check src/kaynak-masasi.js
+          node --check src/sosyal-dedupe.js
+          node --check public/home.js
+          node --check public/kategori-menu.js
+          node --check public/admin/agency-os/agency-os.js
+      - name: Admin login and static asset route regression
+        run: node tools/admin-giris-testi.mjs
+      - name: Site OS migration and taxonomy regression
+        run: python3 tools/site-os-migration-test.py
+      - name: Core wiring
+        run: |
+          grep -q 'btmedya-core' src/worker.js
+          grep -q '/api/admin/core' src/btmedya-core.js
+          grep -q '/api/admin/core' public/admin/agency-os/agency-os.js

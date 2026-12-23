@@ -6,6 +6,8 @@
 # Audit trigger: 2026-09-28 production chain revalidation / live smoke retrigger.
 # Live repair: re-trigger Workers Builds so declared Custom Domains are reconciled.
 # Live repair retrigger: 2026-10-01 — rebuild production from canonical main to reconcile apex/www.
+# Production rebuild trigger: 2026-10-05 RLS + Metricool chain revalidation.
+# Production rebuild trigger: 2026-10-05 Metricool secret-sync path verification.
 # DNS administration is intentionally kept outside the application deploy path.
 name = "btmedya-db"
 main = "src/worker.js"
@@ -15,6 +17,7 @@ account_id = "b239acae17aebe894ea76309fe32cdce"
 
 [observability]
 enabled = true
+redact_query_string = true
 
 [assets]
 directory = "public"
@@ -22,7 +25,7 @@ binding = "ASSETS"
 
 # API ve medya istekleri önce Worker'a gitmeli; aksi halde Static Assets
 # katmanı mevcut olmayan /api/* yollarını 404 olarak keser.
-run_worker_first = ["/api/*", "/media/*", "/pub/*", "/", "/index.html", "/haber/*", "/haberler", "/haberler/*", "/hakkimizda*", "/iletisim*", "/hizmetler*", "/sosyal-medya*", "/video-produksiyon*", "/whatsapp-katalog*", "/basin-kiti*", "/vaka-calismalari*", "/gizlilik*", "/admin/*", "/gorsel/*", "/social-studio/*", "/kaynak-masasi*", "/portfoy/*", "/robots.txt", "/llms.txt", "/llms-full.txt", "/index.json", "/jsonld", "/sitemap.xml", "/news-sitemap.xml", "/rss.xml", "/.well-known/*"]
+run_worker_first = ["/assets/*.mp4", "/assets/*.webm", "/api/*", "/media/*", "/hero-media/*", "/pub/*", "/", "/index.html", "/haber/*", "/haberler", "/haberler/*", "/hakkimizda*", "/iletisim*", "/hizmetler*", "/sosyal-medya*", "/video-produksiyon*", "/whatsapp-katalog*", "/basin-kiti*", "/vaka-calismalari*", "/arsiv*", "/dosyalar*", "/siyah-oda*", "/halk-roportaji*", "/gizlilik*", "/kunye*", "/teklif-al*", "/referanslar*", "/yayin-ilkeleri*", "/admin/*", "/gorsel/*", "/social-studio/*", "/kaynak-masasi*", "/kaynaklar*", "/portfoy/*", "/marka-kiti*", "/search-strategy*", "/programmatic-seo*", "/ai-lab*", "/reklam-ve-sponsorluk*", "/robots.txt", "/llms.txt", "/llms-full.txt", "/index.json", "/jsonld", "/sitemap.xml", "/news-sitemap.xml", "/rss.xml", "/.well-known/*", "/en", "/en/*"]
 
 not_found_handling = "404-page"
 
@@ -40,11 +43,6 @@ custom_domain = true
 binding = "MEDIA"
 bucket_name = "btmedya-media"
 
-# Eski arşiv R2: silinmez; mevcut anahtarları canlı medya katmanında okuyabilmek için salt-okur fallback.
-[[r2_buckets]]
-binding = "LEGACY_MEDIA"
-bucket_name = "btmedya-r2"
-
 # Login brute-force koruması: IP başına başarısız denemeler 15 dakika tutulur.
 [[kv_namespaces]]
 binding = "KV"
@@ -59,21 +57,36 @@ database_id = "94a980cd-62c5-4c29-b7fc-40f96ab665e4"
 MEDIA_PUBLIC_TTL = "86400"
 # BTMEDYA admin login user. This is a non-secret identifier; the password remains a Worker Secret.
 ADMIN_USERNAME = "busetuncay74@gmail.com"
+# Gmail bridge yalnız bu posta kutusundan gelen, Balıkesir ilgili adayları kabul eder.
+GMAIL_MAILBOX = "busetuncay74@gmail.com"
 # Metricool Brand 6858384'te 29 Eylül 2026 itibarıyla doğrulanan yayın ağları.
 # Bu değişiklik aynı zamanda sync-worker-secrets workflow'unun mevcut GitHub -> Cloudflare secret zincirini yeniden çalıştırır.
 # Yeni bir ağ Metricool Connections'a bağlandığında bu liste güncellenir.
-METRICOOL_CONNECTED_NETWORKS = "tiktok,youtube"
+METRICOOL_CONNECTED_NETWORKS = "facebook,instagram,tiktok,youtube"
+# Kişisel hesaplar ayrı Metricool Brand olmadan hiçbir zaman otomatik yayın ağı olarak etkinleşmez.
+METRICOOL_PERSONAL_CONNECTED_NETWORKS = ""
 # Metricool kullanıcı numarası kimlik bilgisi değil (API her çağrıda ayrıca
 # METRICOOL_USER_TOKEN ister). Burada durduğu için GitHub'a yalnız anahtar
 # eklemek yeter. Secret adı METRICOOL_USER_ID ile çakışmasın diye farklı ad.
 METRICOOL_KULLANICI_NO = "5278969"
+# Non-secret metadata read from the connected Metricool BTMEDYA brand.
+# This does not change the primary publisher; the native direct OAuth route remains active.
 METRICOOL_USER_ID = "5278969"
 METRICOOL_BRAND_ID = "6858384"
 METRICOOL_CREATOR_EMAIL = "busetuncay74@gmail.com"
 METRICOOL_ACCOUNT_EMAIL = "busetuncay74@gmail.com"
 METRICOOL_TIMEZONE = "Europe/Istanbul"
+# Güvenli kaynak/doğrulama kapılarını geçen haberlerde otomatik yayın açıktır;
+# hassas, tanıtım, tekrar veya denetimden kalan içerikler yine taslak kalır.
+BTMEDYA_AUTO_PUBLISH = "true"
+# Sabah Masası için model seçimi. Fallback yalnızca model/çağrı hatalarında
+# devreye girer; toplam Workers AI günlük kotası dolduğunda ikinci çağrı
+# yapılmaz, içerik güvenli biçimde yeniden denemeye bırakılır.
+AI_PRIMARY_MODEL = "@cf/openai/gpt-oss-120b"
+AI_FALLBACK_MODEL = "@cf/openai/gpt-oss-20b"
 
 # Secret değerleri GitHub'a veya bu dosyaya yazılmaz.
+# Production security sync: main değişikliği, GitHub secret -> Cloudflare Worker secret senkronizasyonunu da tetikler.
 # Cloudflare Worker > Settings > Variables and Secrets altında Secret olarak eklenir.
 # wrangler deploy, aşağıdaki required secret isimlerini doğrular.
 # Süreli recovery Secret biçimi: UNIX_SANIYE:geçici-kod
@@ -89,7 +102,8 @@ required = [
 #   AI_READ_TOKEN         -> salt-okur AI erişim token'ı
 #   RESEND_API_KEY        -> Resend e-posta bildirim API anahtarı
 #   RESEND_TO             -> bildirim alıcı adresi
-#   RESEND_FROM           -> gönderici adresi
+#   RESEND_FROM           -> bildirim gönderici adresi
+#   GMAIL_INGEST_SECRET   -> imzalı Gmail bridge etkinleştirme secret'ı
 
 # Sabah Masası kategori işçisi: Worker kendi SabahYazici giriş noktasını
 # çağırır. Her kategori ayrı çağrıda çalışır; ücretsiz planın çağrı başına

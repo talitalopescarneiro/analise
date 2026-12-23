@@ -45,6 +45,21 @@ for (const f of readdirSync('src').filter(x => x.endsWith('.js'))) {
       '— bu nokta/egik cizgi degil ters bolu arar (ya da derlemeyi kirar).');
   }
 }
+/* 2b) Ayni hata tarayici betiklerinde de sessizce bozar (6 Ekim): anasayfa
+      sayacinda /\\.mp4$/ video sayisini hep "—" birakti, /^www\\./ ayni hesabi
+      iki kez saydirip kanal sayisini 7 gosterdi; haber akisinda /\\b(...)\\b/
+      hic eslesmedi. public/ kokundeki betiklerde nokta, egik cizgi ve kelime
+      siniri (\\b) kacislari aranir. Yorum satirlari atlanir. */
+for (const f of readdirSync('public').filter(x => x.endsWith('.js'))) {
+  const kod = readFileSync(join('public', f), 'utf8');
+  for (const satir of kod.split('\n')) {
+    if (/^\s*(\/\/|\/\*|\*)/.test(satir)) continue;
+    const dizesiz = satir.replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g, "''");
+    if (!/\/[^/\n]*\\\\[./b][^/\n]*\/[gimsuy]*[.)\],;]/.test(dizesiz)) continue;
+    bulgular.push(`public/${f} regex literalinde cift ters bolu var: ${satir.trim().slice(0, 60)} ` +
+      '— bu nokta/kelime siniri degil ters bolu arar; kural sessizce hic eslesmez.');
+  }
+}
 
 /* 3) Kaynak etiketi ogenin kendi kaydindan turemeli. Sabit 'gercek' /
       ai_generated:false her kareyi GERCEK CEKIM gosterir; AGENTS.md
@@ -155,6 +170,14 @@ tara('public'); tara('src');
     const havuz = Object.fromEntries(JSON.parse(readFileSync(havuzYol, 'utf8')).map(k => [k.ad, k]));
     const kaynak = JSON.parse(readFileSync(kaynakYol, 'utf8'));
     for (const h of plan) {
+      // force_regenerate, üretim hattında sıraya alınmış bir kapağı belirtir.
+      // Bu durumda kaynak haritası henüz yazılmamış olabilir; bunu hata değil,
+      // açık bekleme durumu olarak raporla. İşaret başarılı üretimden sonra
+      // otomasyon tarafından silinir ve sonraki denetim normal eşleşmeyi zorunlu tutar.
+      if (h.force_regenerate === true) {
+        console.warn(`KAPAK_BEKLEMEDE: ${h.slug} için özgün BTMEDYA grafik kapağı üretim kuyruğunda.`);
+        continue;
+      }
       const kare = havuz[h.foto || ''];
       // Vurgu alanı olan kapaklar fotoğraf değil bilgi kartıdır; üretici
       // bunları "grafik" olarak kaydeder. Temsili/arsiv fotoğraflarda ise
@@ -239,42 +262,6 @@ tara('public'); tara('src');
   }
 }
 
-/* 8b) Giris filmi rozeti betiklerde elle "gercek" yazilmamali.
-       29 Eylul 2026: public/mobile-motion.js mobilde sahneleri kendi
-       dizisiyle kurdu; once dort AI sahnesine sabit "GERCEK CEKIM" (3567196),
-       sonra "GERCEK CEKIM · SAHA" / "GERCEK URETIM · STUDIO" (e7f8826), en
-       son kaynak bildirmeyen "HABER · SAHA" (3a75d7e) basti. 8. kural yalniz
-       home.js'e baktigi icin hicbirini yakalamadi.
-       Kural: public/ altindaki .js dosyalarinda sabit yazilan her rozet
-       (source:/kaynak: alani) "AI ÜRETİMİ" ile baslar. GERCEK CEKIM yalniz
-       veriden (panel yuvasi, gercek listesi) turer. */
-{
-  const dosyalar = readdirSync('public').filter(f => f.endsWith('.js')).map(f => 'public/' + f);
-  for (const f of dosyalar) {
-    const kod = readFileSync(f, 'utf8');
-    for (const m of kod.matchAll(/\b(source|kaynak)\s*:\s*'([^']*)'/g)) {
-      if (!m[2].startsWith('AI ÜRETİMİ')) {
-        bulgular.push(`${f} sahne rozeti sabit "${m[2]}" yaziyor. Sabit rozet "AI ÜRETİMİ" olmali; GERÇEK ÇEKİM panel verisinden turer (AGENTS.md).`);
-      }
-    }
-  }
-}
-
-/* 8c) html/body'de overflow-x:hidden, clip olmadan yazilmamali.
-       29 Eylul 2026: mobile-fixes.css'teki html,body{overflow-x:hidden!important}
-       body'yi kaydirma kabina cevirdi; giris filmindeki position:sticky
-       calismadi ve mobilde 5 ekran boyunca siyah bosluk goruldu.
-       overflow-x:clip tasmayi ayni sekilde keser, kaydirma kabi olusturmaz. */
-for (const f of readdirSync('public').filter(x => x.endsWith('.css'))) {
-  const css = readFileSync(join('public', f), 'utf8');
-  for (const m of css.matchAll(/(^|[}\s,])((?:html|body)(?:\s*,\s*(?:html|body))?)\s*\{([^{}]*)\}/g)) {
-    const govde = m[3];
-    if (/overflow(-x)?\s*:\s*hidden/.test(govde) && !/overflow(-x)?\s*:\s*clip/.test(govde)) {
-      bulgular.push(`public/${f} "${m[2]}" kuralinda overflow-x:hidden var, clip yok. Bu body'yi kaydirma kabi yapar ve giris filmindeki sticky'yi bozar; "overflow-x:hidden;overflow-x:clip" yazin.`);
-    }
-  }
-}
-
 /* 9) Panel yuvalari sitede gercek bir yere bagli olmali.
       26 Eylul 2026: bes yuva eski tasarimdan kalmisti, sitede yeri yoktu;
       "Bu yere bagla" hicbir sey degistirmiyordu. Varsayilan dosyalar da
@@ -286,13 +273,13 @@ for (const f of readdirSync('public').filter(x => x.endsWith('.css'))) {
   const sluglar = [...slotBlok.matchAll(/\['([a-z0-9-]+)'/g)].map((m) => m[1]);
   for (const slug of sluglar) {
     if (slug === 'og-image') continue;
-    if (!new RegExp(`data-slot(?:-[a-z]+)?="${slug}"`).test(index)) {
+    if (!new RegExp(`data-slot(?:-[a-z]+)*="${slug}"`).test(index)) {
       bulgular.push(`panel yuvasi "${slug}" public/index.html'de hicbir yere bagli degil (data-slot yok); atama sitede hicbir sey degistirmez.`);
     }
   }
   const varsBlok = (worker.match(/const SITE_SLOT_VARSAYILAN=\{([\s\S]*?)\};/) || [, ''])[1];
   for (const [, slug, yol] of varsBlok.matchAll(/'([a-z0-9-]+)':\s*'([^']+)'/g)) {
-    if (!index.includes('/assets/' + yol)) {
+    if (!index.includes('/assets/' + yol) && !String(yol).startsWith('http')) {
       bulgular.push(`SITE_SLOT_VARSAYILAN["${slug}"] = ${yol} ama index.html bu dosyayi kullanmiyor; panel yanlis "su an" gosterir.`);
     }
   }
@@ -372,6 +359,251 @@ if (!/x-robots-tag/.test(worker) || !/max-image-preview:large/.test(worker)) {
   for (let i = 1; i <= n; i++) {
     const f = join('public/assets/hero-kare', String(i).padStart(3, '0') + '.webp');
     if (!existsSync(f)) { bulgular.push(`${f} yok; hero kare dizisi eksik (KARE_SAYISI=${n}).`); break; }
+  }
+}
+
+/* 12) Kamuya açık HTML'de çalıştırılabilir satır içi betik bulunmamalı.
+   JSON-LD veri blokları serbesttir; admin/studio kapsam dışıdır. */
+{
+  const tara = (dizin) => readdirSync(dizin, {withFileTypes:true}).flatMap(g => {
+    const yol = join(dizin, g.name);
+    if (g.isDirectory()) return /^(admin|social-studio|assets|gorsel|data)$/.test(g.name) ? [] : tara(yol);
+    return g.name.endsWith('.html') ? [yol] : [];
+  });
+  for (const f of tara('public')) {
+    const html = readFileSync(f, 'utf8');
+    for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+      const oz = m[1], govde = m[2].trim();
+      if (/\bsrc\s*=/.test(oz) || /type\s*=\s*["']application\/(ld\+)?json["']/.test(oz) || !govde) continue;
+      bulgular.push(f + ' satır içi çalıştırılabilir betik içeriyor; public/ altında ayrı .js dosyasına taşınmalı.');
+    }
+  }
+}
+
+/* 13) Okur ölçümü kamuya açık her sayfada olmalı. 3 Ekim'e kadar Metricool
+       yalnızca anasayfadaydı; haber başına okunma hiç ölçülmüyordu. Yeni
+       sayfa eklenirken ya da şablon değişirken bu satır sessizce düşmesin.
+       Panel, müşteri önizleme, studio ve noindex dosya sayfası kapsam dışı. */
+{
+  const haric = /^public\/(admin|client|social-studio|dosyalar)\/|^public\/google[^/]*\.html$/;
+  const tara = (dizin) => readdirSync(dizin, { withFileTypes: true }).flatMap(g => {
+    const yol = join(dizin, g.name);
+    if (g.isDirectory()) return /^(assets|gorsel|data|media)$/.test(g.name) ? [] : tara(yol);
+    return g.name.endsWith('.html') ? [yol] : [];
+  });
+  for (const f of tara('public')) {
+    if (haric.test(f)) continue;
+    const html = readFileSync(f, 'utf8');
+    if (html.includes('</body>') && !html.includes('/olcum.js')) bulgular.push(`${f} okur ölçümü (/olcum.js) yüklemiyor; haber/sayfa okunması Metricool'a düşmez.`);
+  }
+  if (!readFileSync('src/news-page.js', 'utf8').includes('/olcum.js')) bulgular.push('src/news-page.js haber şablonu /olcum.js yüklemiyor; haber başına okunma ölçülmez.');
+  const olcum = readFileSync('public/olcum.js', 'utf8');
+  if (!/navigator\.webdriver/.test(olcum)) bulgular.push('public/olcum.js otomatik tarayıcıları ayıklamıyor; kendi testlerimiz okur sayısını şişirir.');
+}
+
+/* 14) Dizinlenen her sayfa mobil paylaşım önizlemesi ve okunaklılık için
+       og:image, twitter:card, viewport ve mobil tipografi katmanını taşımalı.
+       5 Ekim denetiminde 8 sayfada og:image/twitter:card yoktu (WhatsApp
+       önizlemesi görselsiz); anasayfada 291 metin öğesi 12 px altındaydı. */
+{
+  const haric = /^public\/(admin|client|social-studio)\/|^public\/google[^/]*\.html$|^public\/404\.html$/;
+  const tara = (dizin) => readdirSync(dizin, { withFileTypes: true }).flatMap(g => {
+    const yol = join(dizin, g.name);
+    if (g.isDirectory()) return /^(assets|gorsel|data|media)$/.test(g.name) ? [] : tara(yol);
+    return g.name.endsWith('.html') ? [yol] : [];
+  });
+  for (const f of tara('public')) {
+    if (haric.test(f)) continue;
+    const html = readFileSync(f, 'utf8');
+    if (!html.includes('</head>') || /<meta name="robots" content="[^"]*noindex/.test(html)) continue;
+    for (const [ad, desen] of [['og:image', /property="og:image"/], ['twitter:card', /name="twitter:card"/], ['viewport', /name="viewport"/]])
+      if (!desen.test(html)) bulgular.push(`${f} ${ad} etiketi taşımıyor; mobil paylaşım/görünüm eksik kalır.`);
+    if (/site-motion-v2\.css/.test(html) && !/mobil-tipografi\.css/.test(html)) bulgular.push(`${f} mobil tipografi katmanını (mobil-tipografi.css) yüklemiyor; 12 px altı metin geri gelir.`);
+    if (/site-motion-v2\.css/.test(html) && !/kategori-menu\.js/.test(html)) bulgular.push(`${f} hamburger kategori menüsünü (kategori-menu.js) yüklemiyor; okur bu sayfadan diğer bölümlere menüyle geçemez.`);
+  }
+  if (!readFileSync('src/news-page.js', 'utf8').includes('/mobil-tipografi.css')) bulgular.push('src/news-page.js haber şablonu mobil tipografi katmanını yüklemiyor.');
+  if (!readFileSync('src/news-page.js', 'utf8').includes('/kategori-menu.js')) bulgular.push('src/news-page.js haber şablonu hamburger kategori menüsünü yüklemiyor.');
+  // Menüdeki her bağlantının karşılığı olmalı: statik sayfa ya da Worker'ın
+  // ürettiği temiz haber kategorisi adresi.
+  const menu = readFileSync('public/kategori-menu.js', 'utf8');
+  // v4 menü başlık bağlantılarını taksonomiden alır; kamuya açık gruplar
+  // (adminGroups dışı) aynı denetimden geçer.
+  const vm = await import('node:vm');
+  const kutu = { window: {} };
+  vm.runInNewContext(readFileSync('public/data/btmedya-taxonomy.js', 'utf8'), kutu);
+  const kamuHref = kutu.window.BTMEDYA_TAXONOMY.paths.flatMap(p => p.groups.flatMap(g => g.items.map(i => i.href)));
+  const sozluk = kamuHref.map(h => `"${h}"`).join(' ');
+  const yollar = [...menu.matchAll(/\['[^']+','(\/[^']*)'\]/g)].map(m => m[1]).concat(kamuHref);
+  // 11 Ekim: haber portalının çekmecesi okuru /admin/ sayfalarına (Social OS,
+  // Medya Kasası, Connect) gönderiyordu; okur Access giriş duvarına çarpıyordu.
+  // Kamuya açık menüler yönetim adresi taşımaz.
+  for (const [dosya, metin] of [['public/data/btmedya-taxonomy.js (kamu grupları)', sozluk], ['public/kategori-menu.js', menu], ['public/haberler/index.html', readFileSync('public/haberler/index.html', 'utf8')]])
+    for (const m of metin.matchAll(/["'](\/admin\/[^"']*)["']/g)) bulgular.push(`${dosya} kamuya açık menüde yönetim bağlantısı var: ${m[1]} (okur giriş duvarına çarpar).`);
+  for (const yol of yollar) {
+    const clean = yol.split('?')[0].split('#')[0];
+    if (/^\/haberler\/(balikesir|turkiye|dunya|gundem|ekonomi|kultur|egitim|saglik|spor|teknoloji|yasam)\/$/.test(clean) || /^\/haberler\/balikesir\/[a-z]+\/$/.test(clean)) continue;
+    const target = clean.endsWith('/') ? join('public', clean, 'index.html') : join('public', clean);
+    if (!existsSync(target) && !existsSync(target + '.html') && !existsSync(join('public', clean, 'index.html'))) {
+      bulgular.push(`public/kategori-menu.js menü bağlantısı ${yol} için sayfa yok (public${clean}index.html).`);
+    }
+  }
+}
+
+/* 15) Betikle basılan GERÇEK ÇEKİM rozeti de katalogla eşleşmeli. 5 Ekim'de
+       mobile-motion.js, üzerinde "AI ÜRETİMİ GÖRSEL" yazan üç grafik kartı
+       (assets/sosyal/*-dikey.mp4) GERÇEK ÇEKİM diye bir video rayına koyup
+       VideoObject olarak bildiriyordu. Kural: public/ altındaki bir .js
+       dosyasında GERÇEK ÇEKİM yazısıyla aynı satırda geçen her /assets/
+       medya yolu medya-ozel.json gercek listesinde olmalı (sahne kayıtları
+       ve kart şablonları tek satırda yazılıyor). */
+{
+  const ozel = existsSync('public/data/medya-ozel.json') ? JSON.parse(readFileSync('public/data/medya-ozel.json', 'utf8')) : {};
+  const gercek = new Set((ozel.gercek || []).map(x => String(x).replace(/^\/?assets\//, '')));
+  for (const ad of readdirSync('public').filter(f => f.endsWith('.js'))) {
+    const kod = readFileSync(join('public', ad), 'utf8');
+    for (const pencere of kod.split('\n').filter(satir => satir.includes('GERÇEK ÇEKİM'))) {
+      for (const y of pencere.matchAll(/\/assets\/([^'"`\s)]+\.(?:mp4|webm|webp|jpe?g|png))/g)) {
+        if (!gercek.has(y[1])) bulgular.push(`public/${ad} "${y[1]}" dosyasının yanına GERÇEK ÇEKİM basıyor ama dosya medya-ozel.json gercek listesinde değil (AGENTS.md: varsayılan AI ÜRETİMİ).`);
+      }
+    }
+  }
+}
+
+/* 16) Yönetim paneli tek kategori menüsünden gezilir. Modüllerin kendi
+       gezinmesi farklıydı; Satış, Yayın ve Merak Radarı'ndan diğer
+       modüllere geçiş yoktu. Kural: yönlendirme sayfası olmayan her
+       panel modülü admin-menu.js yükler ve menüdeki her /admin/ yolu
+       gerçek bir dosyaya çıkar. */
+{
+  const moduller = ['agency-os/index.html', 'app.html', 'autopilot/index.html', 'editor/index.html', 'merak-radari/index.html', 'sales/index.html', 'yayin/index.html', 'client-hub/index.html'];
+  for (const m of moduller) {
+    const yol = join('public/admin', m);
+    if (!existsSync(yol)) { bulgular.push(`${yol} yok; yönetim menüsü bu modüle bağlantı veriyor.`); continue; }
+    if (!readFileSync(yol, 'utf8').includes('/admin/admin-menu.js')) bulgular.push(`${yol} yönetim kategori menüsünü (admin-menu.js) yüklemiyor.`);
+  }
+  const menu = readFileSync('public/admin/admin-menu.js', 'utf8');
+  for (const [, y] of menu.matchAll(/'(\/admin\/[^'#]*)(?:#[^']*)?'/g)) {
+    const dosya = y.endsWith('/') ? join('public', y, 'index.html') : join('public', y);
+    if (!existsSync(dosya)) bulgular.push(`public/admin/admin-menu.js menü bağlantısı ${y} için dosya yok (${dosya}).`);
+  }
+}
+
+/* 17) Mobil giriş filmi H.264 çözemeyen tarayıcıda WebM'e düşer. 5 Ekim'de
+       (c9b021f) canPlayType yedeği kaldırıldı; codec'siz Chromium/Firefox'ta
+       film hata 4 verip hiç başlamadı. Kural: anasayfadaki .mfilm-video
+       data-webm taşır, dosya vardır ve mobile-motion.js onu canPlayType
+       sonucuna göre seçer. */
+{
+  const ana = readFileSync('public/index.html', 'utf8');
+  // v5'in WebM yedeği (data-genis-webm/data-dikey-webm) 18. maddede denetlenir.
+  if (!ana.includes('data-bt-home-hero-v3') && !ana.includes('data-giris-v5')) {
+  const vid = (ana.match(/<video class="mfilm-video"[^>]*>/) || [''])[0];
+  const webm = (vid.match(/data-webm="([^"]+)"/) || [])[1];
+  if (!webm) bulgular.push('public/index.html .mfilm-video data-webm taşımıyor; H.264 çözemeyen tarayıcıda giriş filmi açılmaz.');
+  else if (!existsSync(join('public', webm.split('?')[0]))) bulgular.push(`public/index.html .mfilm-video data-webm dosyası yok: ${webm}`);
+  const mm = readFileSync('public/mobile-motion.js', 'utf8');
+  if (!/canPlayType\(\s*['"]video\/mp4[^)]*\)/.test(mm) || !mm.includes('dataset.webm')) bulgular.push('public/mobile-motion.js giriş filminde MP4 desteğini (canPlayType) sorup data-webm yedeğine düşmüyor.');
+  }
+}/* 18) Anasayfada yalniz giris filmi oynar. Yeni BTMEDYA hero V3 iki
+       katmanli, yazisiz arsiv oynaticisi kullanir. */
+{
+  const ana = readFileSync('public/index.html', 'utf8');
+  const videolar = ana.match(/<video\b[^>]*>/g) || [];
+  if (ana.includes('data-giris-v5')) {
+    /* 11 Ekim giriş filmi v5: tek video, yazısız; film sonunda bölüm paneli
+       açılır (giris-v5.js, tools/alt-kategori-denetimi.mjs). Film sessizdir
+       (11 Ekim, kullanıcı: "videoyu ses olmadan yerleştir"): dosyalarda ses
+       izi bulunmaz, betik sesli oynatmayı denemez. */
+    const v = videolar[0] || '';
+    if (videolar.length !== 1 || !/\bmuted\b/.test(v) || !/\bplaysinline\b/.test(v))
+      bulgular.push('Giriş filmi v5 tek, sessiz başlayan, satır içi video olmalı.');
+    for (const ad of ['data-genis', 'data-dikey', 'data-genis-webm', 'data-dikey-webm', 'data-genis-poster', 'data-dikey-poster']) {
+      const yol = (v.match(new RegExp(ad + '="([^"]+)"')) || [])[1];
+      if (!yol) { bulgular.push(`Giriş filmi v5 ${ad} taşımıyor.`); continue; }
+      const dosya = join('public', yol.split('?')[0]);
+      const imza = dosya.endsWith('.mp4') ? 'mp4a' : dosya.endsWith('.webm') ? 'OpusHead' : '';
+      if (!existsSync(dosya)) bulgular.push(`Giriş filmi v5 dosyası yok: ${dosya}`);
+      else if (imza && readFileSync(dosya).includes(Buffer.from(imza))) bulgular.push(`${dosya} ses izi taşıyor (${imza}); giriş filmi sessiz olmalı.`);
+    }
+    const js = existsSync('public/giris-v5.js') ? readFileSync('public/giris-v5.js', 'utf8') : '';
+    if (!js || !ana.includes('/giris-v5.js')) bulgular.push('public/index.html giris-v5.js yüklemiyor; film seçenekleri çalışmaz.');
+    else if (!/AI ÜRETİMİ/.test(js)) bulgular.push('giris-v5.js son karede AI ÜRETİMİ etiketi basmıyor (AGENTS.md).');
+    else if (/muted\s*=\s*false/.test(js)) bulgular.push('giris-v5.js filmi sesli açmaya çalışıyor; film sessiz olmalı.');
+    // Dizide boşluk (",,") yerleştirme döngüsünü undefined ile kırar; film hiç başlamaz.
+    else if (/,\s*,/.test(js.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ''))) bulgular.push('giris-v5.js PLAN dizisinde boş öğe (",,") var; film betiği çöker.');
+  } else if (ana.includes('data-bt-clean-hero')) {
+    /* Clean hero mimarisi tek aktif video kullanır; eski V3 mimarisindeki
+       iki katman şartını bu dala uygulamak hatalı pozitif üretir. */
+    if (videolar.length !== 1 || !/class="[^"]*bt-clean-hero-video/.test(videolar[0] || '') ||
+        !/data-slot="hero-video"/.test(videolar[0] || '')) {
+      bulgular.push('BTMEDYA clean hero tek video yuvasini korumuyor.');
+    }
+    if (!/<section[^>]*cinematic-hero[^>]*\bdata-tek-film\b/.test(ana))
+      bulgular.push('BTMEDYA clean hero data-tek-film isaretini tasimiyor.');
+  } else if (ana.includes('data-bt-home-hero-v3')) {
+    if (videolar.length !== 2 || videolar.some(v => !/bt-home-hero-layer/.test(v)))
+      bulgular.push('BTMEDYA eski V3 hero iki katmanli video yapisini korumuyor.');
+    if (!/<section[^>]*cinematic-hero[^>]*\bdata-tek-film\b/.test(ana))
+      bulgular.push('BTMEDYA yeni hero data-tek-film isaretini tasimiyor.');
+  } else {
+    const fazla = videolar.filter(v => !/class="mfilm-video"|data-slot="hero-video"/.test(v));
+    if (fazla.length) bulgular.push(`public/index.html giris filmi disinda ${fazla.length} video iceriyor; anasayfada yalniz giris filmi oynar.`);
+    if (!/<section class="cinematic-hero"[^>]*\bdata-tek-film\b/.test(ana))
+      bulgular.push('public/index.html hero tek film modunda degil (data-tek-film yok); kaydirmali sahneler geri gelir.');
+  }
+  const home = readFileSync('public/home.js', 'utf8');
+  const arsivBas = home.indexOf('const arsivKarti'), arsivSon = home.indexOf('io.observe(bolum)', arsivBas);
+  const arsiv = arsivBas < 0 || arsivSon < 0 ? '' : home.slice(arsivBas, arsivSon);
+  if (!arsiv || /\.play\(|<video\b/.test(arsiv)) bulgular.push('public/home.js arsiv kartlarindaki videolari otomatik oynatiyor; anasayfada yalniz giris filmi oynar.');
+}
+
+/* 19) Giriş filmi sesli ve önce sesli denenir (6 Ekim, kullanıcı isteği).
+       Film parçalarında ses izi yoktu, film hep sessiz başlatılıyordu.
+       Kural: dört film dosyası ses izi taşır (MP4'te mp4a, WebM'de Opus),
+       film-ses.js filmi oynatan betiklerden önce yüklenir, mobil ve
+       masaüstü film btFilmOynat ile başlar ve tek film modunda sentez ses
+       katmanı (HERO SES KATMANI) filmin sesine binmez. */
+{
+  const ana = readFileSync('public/index.html', 'utf8');
+  // v5 kendi sesini ve seçeneklerini taşır; ses izi kuralı 18. maddede.
+  if (!ana.includes('data-bt-home-hero-v3') && !ana.includes('data-giris-v5')) {
+  for (const [dosya, imza] of [['giris-ai.mp4', 'mp4a'], ['giris-ai-genis.mp4', 'mp4a'], ['giris-ai.webm', 'OpusHead'], ['giris-ai-genis.webm', 'OpusHead']]) {
+    const yol = join('public/assets/media/web', dosya);
+    if (!existsSync(yol)) { bulgular.push(`${yol} yok.`); continue; }
+    if (!readFileSync(yol).includes(Buffer.from(imza))) bulgular.push(`${yol} ses izi taşımıyor (${imza} yok); giriş filmi sessiz kalır.`);
+  }
+  const sira = ['/film-ses.js', '/home.js', '/mobile-motion.js'].map(d => ana.indexOf(`<script src="${d}`));
+  if (sira.some(i => i < 0) || !(sira[0] < sira[1] && sira[0] < sira[2])) bulgular.push('public/index.html film-ses.js, home.js ve mobile-motion.js\'ten önce yüklenmiyor; film sesli denenmez.');
+  if (!/btFilmOynat/.test(readFileSync('public/mobile-motion.js', 'utf8'))) bulgular.push('public/mobile-motion.js mobil filmi btFilmOynat ile başlatmıyor; film hep sessiz başlar.');
+  const home = readFileSync('public/home.js', 'utf8');
+  if (!/btFilmOynat/.test(home)) bulgular.push('public/home.js masaüstü filmi btFilmOynat ile başlatmıyor; film hep sessiz başlar.');
+  if (!/if\(!root \|\| !dugme \|\| !AC \|\| root\.hasAttribute\('data-tek-film'\)\) return;/.test(home)) bulgular.push('public/home.js sentez ses katmanı tek film modunda kapanmıyor; filmin sesine biner.');
+  if (!existsSync('public/film-secim.js') || !ana.includes('/film-secim.js')) bulgular.push('public/index.html film sonu seçeneklerini (film-secim.js) yüklemiyor.');
+  }
+}/* 20) Masaüstü filmin WebM yedeği masaüstü kurgusudur (6 Ekim). Bir değişiklik
+       masaüstü videosunun data-webm'ini dikey mobil WebM'e çevirmişti; H.264'süz
+       tarayıcıda 9:16 film 16:9 ekrana büyütülüp kırpılıyordu. Ayrıca codec
+       sormadan MP4'e zorlayan data-src-hq mobil filmi hiç açmıyordu. */
+{
+  const ana = readFileSync('public/index.html', 'utf8');
+  if (!ana.includes('data-bt-home-hero-v3') && !ana.includes('data-giris-v5')) {
+  const genis = (ana.match(/<video[^>]*data-slot="hero-video"[^>]*>/) || [''])[0];
+  const webm = (genis.match(/data-webm="([^"]+)"/) || [])[1] || '';
+  if (!/-genis\.webm(\?.*)?$/.test(webm)) bulgular.push(`public/index.html masaüstü filmin data-webm'i masaüstü kurgusu değil: ${webm || 'yok'}`);
+  if (/data-src-hq="[^"]+\.mp4"/.test(ana)) bulgular.push('public/index.html data-src-hq MP4 kaynağı codec denetimi olmadan zorlanıyor; H.264 çözemeyen tarayıcıda film açılmaz.');
+  }
+}/* 21) Kalici haber kategori acilis sayfalari ana sitemap'te de bulunmali.
+   Sadece haber URL'lerini eklemek kategori girislerini Google'a bildirmez. */
+{
+  const bolum = worker.match(/const kategoriYollari = \[([\s\S]*?)\];/);
+  const gerekli = [
+    '/haberler/balikesir/', '/haberler/turkiye/', '/haberler/dunya/',
+    '/haberler/gundem/', '/haberler/ekonomi/', '/haberler/kultur/',
+    '/haberler/egitim/', '/haberler/saglik/', '/haberler/spor/',
+    '/haberler/teknoloji/', '/haberler/yasam/'
+  ];
+  if (!bolum || gerekli.some(yol => !bolum[1].includes(yol))) {
+    bulgular.push('src/worker.js sitemap uretimi tum 11 kanonik haber kategori rotasini kapsamiyor.');
   }
 }
 

@@ -295,21 +295,42 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
   const renderStoryLab = items => {
     const root = d.getElementById('storyCards');
     if (!root || !items.length) return;
-    const [main, side] = items.slice(0, 2);
-    // Yan kart %34 opakliga soldurulmus dekor katmani; ayni haber akisinda
-    // zaten listelendigi icin ekran okuyucudan ve klavye sirasindan cikarilir.
+    const current = items.filter(n => {
+      const y = String(n.published_at || '').slice(0, 4);
+      const oy = String(n.original_date || '').slice(0, 4);
+      return n.status === 'published' && (y === '2026' || oy === '2026');
+    });
+    const adaylar = (current.length ? current : items).slice().sort((a,b) => {
+      const kind = n => kapakKaynagi[n.slug] || '';
+      const score = n => (kind(n) === 'gercek' ? 30 : kind(n) === 'arsiv' ? 18 : kind(n) === 'grafik' ? 8 : 0)
+        + (n.video_url ? 8 : 0)
+        + (/balikesir|saha|yerel/i.test(String(n.category || '') + ' ' + String(n.title || '')) ? 6 : 0);
+      return score(b) - score(a) || (Date.parse(b.published_at || '') || 0) - (Date.parse(a.published_at || '') || 0);
+    });
+    const sec = [];
+    adaylar.forEach(n => {
+      if (sec.length < 2 && !sec.some(x => String(x.category || '') === String(n.category || ''))) sec.push(n);
+    });
+    adaylar.forEach(n => { if (sec.length < 2 && !sec.includes(n)) sec.push(n); });
+    const [main, side] = sec;
+    // Mobilde iki kart da gerçek içeriğe dönüşür; masaüstü dekor düzeni CSS ile korunur.
     const card = (n, extra) => {
       const media = storyMedia(n);
       const visual = media
         ? `<img src="${esc(media)}" alt="${esc(n.title || 'BTMEDYA haber görseli')}" loading="lazy" decoding="async">`
         : '<div class="story-card-media-fallback" role="img" aria-label="Bu haber için doğrulanmış kapak görseli bulunmuyor"><span>BTMEDYA / HİKÂYE</span><b>GÖRSEL KAYDI BEKLENİYOR</b></div>';
-      return `<article class="story-card ${extra}"${extra === 'story-card-side' ? ' aria-hidden="true" inert' : ''}>
+      return `<article class="story-card ${extra}">
         ${visual}
         <div class="story-card-copy"><small>${esc(n.category || 'HABER')} · ${esc(dateText(n))}</small><h3>${esc(n.title || '')}</h3><p>${esc(String(n.excerpt || '').replace(/\s+/g, ' ').slice(0, 150))}</p><a href="/haberler/${encodeURIComponent(n.slug)}">Haberi aç ↗</a></div>
       </article>`;
     };
     root.innerHTML = card(main, 'story-card-main') + (side ? card(side, 'story-card-side') : '');
   };
+  /* Homepage media safety: video hatası kartı/görseli bozmasın; poster görünür kalsın. */
+  document.querySelectorAll('.cinematic-video video').forEach(v=>{
+    v.addEventListener('error',()=>v.closest('.cinematic-video')?.classList.add('video-load-failed'),{once:true});
+  });
+
   const updateBreakingBand = (items) => {
     const link = d.querySelector('.bt-breaking a');
     if (!link) return;
@@ -330,8 +351,55 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
     link.setAttribute('aria-label', 'Son haber: ' + latest.title);
   };
 
+  /* Mobil hero, haber akışından kopuk sabit bir slogan gibi kalmasın.
+     En güncel üç başlık aynı video omurgasının üzerinde yumuşakça döner. */
+  const updateHeroNews = (items) => {
+    const copy = d.querySelector('.cinematic-copy');
+    if (!copy) return;
+    let line = copy.querySelector('[data-cinematic-newsline]');
+    if (!line) {
+      line = d.createElement('a');
+      line.className = 'cinematic-newsline';
+      line.dataset.cinematicNewsline = '1';
+      line.setAttribute('aria-label', 'Güncel haber başlığı');
+      const source = copy.querySelector('[data-cinematic-kaynak]');
+      source ? source.after(line) : copy.prepend(line);
+    }
+    const list = [...(items || [])].filter(x => x && x.slug && x.title)
+      .sort((a,b) => (Date.parse(b.published_at || b.original_date || '') || 0) - (Date.parse(a.published_at || a.original_date || '') || 0))
+      .slice(0, 4);
+    if (!list.length) { line.hidden = true; return; }
+    line.hidden = false;
+    let i = 0;
+    const paint = () => {
+      const n = list[i % list.length];
+      line.classList.remove('is-changing');
+      requestAnimationFrame(() => {
+        line.innerHTML = '<span>CANLI HABER</span><strong>' + esc(n.title) + '</strong><i aria-hidden="true">↗</i>';
+        line.href = '/haberler/' + encodeURIComponent(n.slug);
+        line.setAttribute('aria-label', 'Haberi aç: ' + n.title);
+        line.classList.add('is-changing');
+      });
+      i += 1;
+    };
+    paint();
+    if (list.length > 1) {
+      clearInterval(line._rotation);
+      line._rotation = setInterval(paint, 5200);
+    }
+  };
+
   const render = (items) => {
     const list = items.slice(0, 9);
+    if (!list.length) {
+      const active = filterBar?.querySelector('.filter.active')?.dataset.cat || 'all';
+      const label = active === 'all'
+        ? 'Haber arşivi'
+        : ((window.BTMEDYA_RELEVANCE?.categories || []).find(x => x.key === active)?.label || active);
+      newsGrid.innerHTML = '<article class="news-card news-empty-category"><div class="news-body"><small>BTMEDYA / KATEGORİ</small><h3>' + esc(label) + ' akışı hazırlanıyor.</h3><p>Bu kategori editoryal yapıda açık. İlk doğrulanmış içerik geldiğinde burada otomatik görünür.</p><a class="news-open" href="/kaynaklar/">KAYNAK MASASI ↗</a></div></article>';
+      newsGrid.setAttribute('aria-busy','false');
+      return;
+    }
     newsGrid.innerHTML = list.map((n, i) => {
       const ref = staticReference[n.slug] || n.source_url || '';
       const cls = i === 0 ? 'news-card featured' : 'news-card';
@@ -375,20 +443,20 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
       if (r.ok) kapakKaynagi = await r.json();
     } catch { kapakKaynagi = {}; }
     try {
-      const r = await fetch('/api/news?limit=100', {headers:{accept:'application/json'}});
+      const r = await fetch('/api/news?limit=100&live=1', {headers:{accept:'application/json'}});
       if (!r.ok) throw new Error('api');
       const data = await r.json();
       allNews = data.items || [];
     } catch {
-      try {
-        const r = await fetch('/data/haberler.json');
-        allNews = await r.json();
-      } catch {
-        allNews = [];
-      }
+      // Canlı haber API'si başarısızsa eski snapshot güncel haber gibi gösterilmez.
+      // Arşiv sayfası ayrı kalır; ana sayfa yalnız doğrulanmış canlı yayınları gösterir.
+      allNews = [];
     }
+    updateHeroNews(allNews);
+    // Tum editoryal kategoriler veri yokken de navigasyonda gorunur.
+    // Boylece kategori omurgasi ilk haber gelmeden kaybolmaz.
     const categories = (window.BTMEDYA_RELEVANCE ? window.BTMEDYA_RELEVANCE.categories : [])
-      .filter(k => allNews.some(n => sinif(n) === k.key)).map(k => [k.key, k.label]);
+      .map(k => [k.key, k.label]);
     if (filterBar) {
       filterBar.innerHTML = [['all', 'TÜMÜ'], ...categories].map(([cat, label], i) =>
         '<button class="filter' + (i === 0 ? ' active' : '') + '" type="button" role="tab" aria-selected="' + (i === 0 ? 'true' : 'false') + '" data-cat="' + esc(cat) + '">' + esc(label) + '</button>'
@@ -409,6 +477,24 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
       b.setAttribute('tabindex', active ? '0' : '-1');
     });
     render(allNews.filter(n => catMatch(n, btn.dataset.cat)));
+  });
+
+  // Mobil kategori rayi, ana haber filtreleriyle ayni veri setini kullanir.
+  document.querySelector('.mobile-category-rail')?.addEventListener('click', e => {
+    const a = e.target.closest('[data-mobile-category]');
+    if (!a) return;
+    e.preventDefault();
+    const wanted = a.dataset.mobileCategory || 'all';
+    const btn = [...(filterBar?.querySelectorAll('.filter') || [])].find(
+      x => x.dataset.cat === wanted
+    );
+    if (btn) btn.click();
+    document.querySelectorAll('.mobile-category-rail [data-mobile-category]').forEach(x => {
+      const active = x === a;
+      x.classList.toggle('is-active', active);
+      if (active) x.setAttribute('aria-current', 'page');
+      else x.removeAttribute('aria-current');
+    });
   });
   loadNews();
 
@@ -439,78 +525,84 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
      R2'den gelen kayitlarda alan yok; o zaman vitrinde kalirlar. */
   const arsivDisi = o => o && o.vitrin === false;
 
-  const arsivKarti = (o, i) => {
+  /* Kart, sayfadaki yedek ızgarayla aynı işaretlemeyi üretir. Eski kart
+     (article + .archive-media/.archive-copy) mobilde 38 piksellik şeritlere
+     çöküyordu; yedek kartın stili ise her genişlikte sınanmış durumda.
+     Buraya yalnız gerçek çekimler gelir (çağıran taraf AI üretimini eler),
+     bu yüzden etiket GERÇEK ÇEKİM / VIDEO olur. Anasayfada yalnız giriş
+     filmi oynadığı için video kartı poster karesiyle gösterilir. */
+  const arsivKarti = o => {
     const video = arsivVideoMu(o);
+    const gorsel = String(video ? (o.poster || '') : (o.url || ''));
     const baslik = esc(o.title || arsivBaslik(o.key || o.original_name));
-    const kat = esc(String(o.category || 'arşiv').replace(/-/g, ' '));
-    const url = String(o.url || '');
-    const kaynak = String(o.source || '');
-    let detay = '';
-    if (o.category === 'haber') {
-      detay = '<a href="/haberler/' + encodeURIComponent(arsivSlug(o.key || o.original_name)) + '">Haberi aç ↗</a>';
-    } else if (video && url) {
-      detay = '<a href="' + esc(url) + '" target="_blank" rel="noopener">Videoyu aç ↗</a>';
-    }
-    const yt = '<a href="https://www.youtube.com/@BTmedyaAjans" target="_blank" rel="noopener">YouTube ↗</a>';
-    const medya = video
-      /* Poster olmadan kart, video metadata'si gelene kadar siyah duruyordu.
-         Adres data-src'de bekler: bolum sayfanin cok asagisinda ve showreel
-         4,7 MB; sayfa acilir acilmaz on yukleme mobil veriyi harciyordu. */
-      ? '<video class="archive-media" muted loop playsinline preload="none"' +
-        (o.poster ? ' poster="' + esc(String(o.poster)) + '"' : '') +
-        ' data-src="' + esc(url) + '"></video>'
-      : '<img class="archive-media" loading="lazy" src="' + esc(url) + '" alt="' + baslik + '">';
-    return '<article class="archive-live-card ' + (i === 0 ? 'featured' : '') + '">' + medya +
-      '<div class="archive-overlay"></div><div class="archive-copy">' +
-      '<span class="archive-tag">' + (o.ai_generated === false ? 'GERÇEK ÇEKİM' : 'AI ÜRETİMİ') + ' · ' + kat + '</span><h3>' + baslik + '</h3>' +
-      '<p>Kaynak: ' + esc(kaynak === 'github-static' ? 'BTMEDYA arşivi' : 'Media Vault') + '</p>' +
-      '<div class="archive-actions">' + detay + yt + '</div></div></article>';
+    const haber = o.category === 'haber';
+    const adres = haber ? '/haberler/' + encodeURIComponent(arsivSlug(o.key || o.original_name)) : '/portfoy/';
+    return '<a class="archive-live-card" href="' + adres + '" aria-label="' + baslik + '">' +
+      '<img src="' + esc(gorsel) + '" alt="' + baslik + '" loading="lazy" decoding="async">' +
+      '<small>' + (video ? 'VIDEO' : 'GERÇEK ÇEKİM') + '</small><strong>' + baslik + '</strong>' +
+      '<span>GERÇEK ARŞİV · ' + (haber ? 'HABER' : 'PORTFÖY') + ' ↗</span></a>';
   };
 
   const loadArsiv = async () => {
     const grid = d.getElementById('gercekArsivGrid');
     if (!grid) return;
+    /* Sayfada seçilmiş gerçek karelerden oluşan yedek ızgara zaten duruyor.
+       Canlı liste gelmezse ya da boşsa onun üstüne durum kutusu basılmaz:
+       okur dolu bir vitrinin üstünde "yükleniyor" yazısı görmemeli. */
+    const yedekVar = () => !!document.querySelector('[data-fallback="media"]');
+    const durumYaz = metin => { grid.innerHTML = yedekVar() ? '' : '<div class="archive-live-empty">' + metin + '</div>'; grid.setAttribute('aria-busy','false'); };
+    let loadingTimer = setTimeout(() => {
+      if (grid.getAttribute('aria-busy') === 'true') durumYaz('Gerçek arşiv hazırlanıyor. Son doğrulanmış içerikler portföyde açık.');
+    }, 3500);
     try {
-      const r = await fetch('/api/public/media?limit=40', {headers:{accept:'application/json'}});
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const data = await r.json();
-      const ogeler = (Array.isArray(data.items) ? data.items : [])
-        .filter(x => x && !x.ai_generated && !arsivDisi(x))
-        .filter(x => ['saha','haber','video','portfoy','hero','sosyal','arsiv','medya'].includes(String(x.category || '')))
-        .sort((a, b) => {
-          /* Once medya-ozel.json'daki acik vitrin sirasi. Alfabetik dizilis
-             ayni cekimden bes portreyi ust uste getiriyor, saha roportaji ve
-             studyo kareleri ilk sekize hic giremiyordu. */
-          const acik = x => (typeof x.sira === 'number' ? x.sira : 999);
-          if (acik(a) !== acik(b)) return acik(a) - acik(b);
-          const kat = x => ({saha:0, haber:1, video:2, portfoy:3, hero:4}[x.category] ?? 9);
-          return kat(a) - kat(b);
-        })
-        .slice(0, 8);
-      if (!ogeler.length) {
-        grid.innerHTML = '<div class="archive-live-empty">Gerçek arşiv kaydı henüz yayın akışına düşmedi.</div>';
-        return;
+      let data=null;
+      try{
+        const live=await fetch('/api/public/media?limit=40',{headers:{accept:'application/json'}});
+        if(live.ok) data=await live.json();
+      }catch(e){}
+      if(!data || !Array.isArray(data.items)){
+        const r=await fetch('/data/medya-listesi.json',{headers:{accept:'application/json'}});
+        if(!r.ok) throw new Error('media snapshot '+r.status);
+        const raw=await r.json();
+        data={items:Array.isArray(raw)?raw.map((x,i)=>({
+          id:x.id||('static-'+i), key:x.path, original_name:x.path, title:x.baslik,
+          category:x.category, url:'/assets/'+String(x.path||'').replace(/^\//,''),
+          poster:x.poster?'/assets/'+String(x.poster).replace(/^\//,''):null,
+          ai_generated:x.gercek===true?false:!['portfoy','medya','saha','haber'].includes(String(x.category||'')),
+          sira:x.sira, mime:/\.mp4$/i.test(String(x.path||''))?'video/mp4':'image/webp'
+        })):[]};
       }
-      grid.innerHTML = ogeler.map(arsivKarti).join('');
+      const ogeler=(Array.isArray(data.items)?data.items:[])
+        .filter(x=>x && !x.ai_generated && !arsivDisi(x))
+        .filter(x=>['saha','haber','video','portfoy','hero','sosyal','arsiv','medya'].includes(String(x.category||'')))
+        // Posteri olmayan video siyah kutu olurdu; görseli olmayan kayıt vitrine girmez.
+        .filter(x=>arsivVideoMu(x)?!!x.poster:!!x.url)
+        .sort((a,b)=>{
+          const acik=x=>typeof x.sira==='number'?x.sira:999;
+          if(acik(a)!==acik(b)) return acik(a)-acik(b);
+          const kat=x=>({saha:0,haber:1,video:2,portfoy:3,hero:4}[x.category]??9);
+          return kat(a)-kat(b);
+        }).slice(0,8);
+      if(!ogeler.length){clearTimeout(loadingTimer);durumYaz('Gerçek arşiv kaydı henüz yayın akışına düşmedi.');return;}
+      clearTimeout(loadingTimer);
+      grid.innerHTML=ogeler.map(arsivKarti).join('');
+      document.querySelector('[data-fallback="media"]')?.remove();
       grid.setAttribute('aria-busy','false');
-      /* Videolar yalnızca ekrandayken oynar: mobil veri ve pil için. */
-      grid.querySelectorAll('video').forEach(v => {
-        const io = new IntersectionObserver(
-          es => es.forEach(e => {
-            if (e.isIntersecting) {
-              if (!v.src && v.dataset.src) { v.src = v.dataset.src; v.load(); }
-              v.play().catch(() => {});
-            } else v.pause();
-          }),
-          {rootMargin:'120px'}
-        );
-        io.observe(v);
-      });
-    } catch (err) {
-      grid.innerHTML = '<div class="archive-live-empty">Arşiv akışı şu anda okunamadı. Haber arşivi yine açık: <a href="/haberler/">/haberler/</a></div>';
+    }catch(err){
+      clearTimeout(loadingTimer);
+      durumYaz('Gerçek arşiv geçici olarak güncellenemedi. Son doğrulanmış içerikler portföyde açık.');
     }
   };
-  loadArsiv();
+  /* 6 Ekim: çizici buraya taşınmış ama hiç çağrılmıyordu; kutu canlıda
+     kalıcı olarak "Arşiv yükleniyor…" gösterdi. Bölüm sayfanın çok aşağısında
+     olduğu için liste ancak okur yaklaşınca istenir. */
+  (() => {
+    const bolum = d.getElementById('gercek-arsiv');
+    if (!bolum) return;
+    if (!('IntersectionObserver' in window)) { loadArsiv(); return; }
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); loadArsiv(); } }, { rootMargin: '800px 0px' });
+    io.observe(bolum);
+  })();
 
   const hero = d.querySelector('.hero');
   if (hero && !reduced) {
@@ -620,18 +712,38 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
     const markReady=()=>{profiles?.setAttribute('aria-busy','false');grid?.setAttribute('aria-busy','false')};
     if(!profiles||!meta||!grid)return;
     try{
-      const r=await fetch('/api/public/social-feed',{headers:{accept:'application/json'}});
-      if(!r.ok)throw new Error('HTTP '+r.status);
-      const data=await r.json();
+      let data=null;
+      try{const r=await fetch('/api/public/social-feed',{headers:{accept:'application/json'}});if(r.ok)data=await r.json();}catch(e){}
+      const MAX_SOCIAL_FEED_AGE_MS=72*60*60*1000;
+      const isFreshSocialFeed=value=>{
+        const stamp=Date.parse(String(value?.generated_at||''));
+        const age=Date.now()-stamp;
+        return Number.isFinite(stamp)&&age>=-5*60*1000&&age<=MAX_SOCIAL_FEED_AGE_MS;
+      };
+      if(!data||!Array.isArray(data.profiles)||!Array.isArray(data.items)||!isFreshSocialFeed(data)){
+        const r=await fetch('/data/social-feed.json',{headers:{accept:'application/json'}});
+        if(!r.ok)throw new Error('snapshot '+r.status);
+        data=await r.json();
+      }
+      if(!Array.isArray(data.profiles)||!Array.isArray(data.items)||!isFreshSocialFeed(data)){
+        throw new Error('Sosyal yayın verisi 72 saatten eski veya tarih bilgisi yok');
+      }
       profiles.innerHTML=(Array.isArray(data.profiles)?data.profiles:[]).map(profileCardSocial).join('');
       const count=Array.isArray(data.items)?data.items.length:0;
-      meta.textContent='Kaynak: '+String(data.source||'Metricool')+' · '+count+' doğrulanmış yayın snapshotı · '+String(data.generated_at||'');
-      grid.innerHTML=count ? data.items.map(feedCardSocial).join('') : '<div class="social-feed-empty">Doğrulanmış yayın kaydı yok.</div>';
+      meta.textContent='Kaynak: '+String(data.source||'Metricool')+' · '+count+' doğrulanmış yayın · '+String(data.generated_at||'');
+      grid.innerHTML=count?data.items.map(feedCardSocial).join(''):'<div class="social-feed-empty">Doğrulanmış yayın kaydı yok.</div>';
+      // Snapshot yalnızca kullanılabilir sosyal veri geldiyse kaldırılır.
+      if(count || (Array.isArray(data.profiles) && data.profiles.length)){
+        document.querySelector('[data-fallback="social"]')?.remove();
+      }
       markReady();
     }catch(err){
-      profiles.innerHTML='';
-      meta.textContent='Sosyal profil bağlantıları korunuyor; son yayın snapshotı şu anda okunamadı.';
-      grid.innerHTML='<div class="social-feed-empty">Sosyal akış geçici olarak kullanılamıyor.</div>';
+      // Stale snapshots are never displayed as recent publications. Profile links
+      // remain available in the static fallback while the feed area reports status.
+      const fallback=document.querySelector('[data-fallback="social"]');
+      profiles.innerHTML=fallback?'':'';
+      meta.textContent='Canlı sosyal yayın verisi şu anda alınamıyor; eski gönderiler gösterilmiyor.';
+      if(!fallback) grid.innerHTML='<div class="social-feed-empty">Sosyal akış geçici olarak kullanılamıyor.</div>';
       markReady();
     }
   }
@@ -691,6 +803,10 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
 (function(){
   const root=document.querySelector('.cinematic-hero');
   if(!root) return;
+  if(root.hasAttribute('data-bt-clean-hero')) return;
+  /* Mobile has its own dedicated motion controller. Avoid two controllers
+     mutating the same hero scene, opacity and title state. */
+  if(window.matchMedia('(max-width:720px)').matches) return;
   const sticky=root.querySelector('.cinematic-sticky');
   const videos=[...root.querySelectorAll('.cinematic-video')];
   const ai=root.querySelector('.cinematic-ai-visual');
@@ -703,6 +819,7 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
   const label=root.querySelector('[data-cinematic-label]');
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const mobile=()=>window.innerWidth<=720;
+  const approvedHeroUrl=url=>! /\/giris-ai(?:-genis)?\.(?:mp4|webm)$/i.test(String(url||'').split('?')[0]);
   /* Kompakt mod: sahne CSS'te sabitlenmiyorsa (mobil, cinematic-overrides.css)
      kaydirma ilerlemesi sahne secemez; kapsayici tek ekran oldugu icin hafif
      bir kaydirma bile son sahneye atlatirdi. Bu modda sahneler zamanla doner.
@@ -716,17 +833,28 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
      Panelden bir sahneye gercek cekim atanirsa etiket asagidaki kancayla
      kendiliginden degisir; elle yazilmaz. */
   const scenes=[
-    {key:'hero',yuva:'hero-video',k:'01 / GİRİŞ',kaynak:'AI ÜRETİMİ',t:'GERÇEK<br><span>GÖRÜNTÜ.</span>',d:'Sahadan gelen gerçek hikâyeleri görünür kılıyoruz.'},
-    {key:'haber',yuva:'kategori-haber',k:'02 / HABER · SAHA',kaynak:'AI ÜRETİMİ',t:'ŞEHRİN<br><span>HİKÂYESİ.</span>',d:'Haber, röportaj ve saha görüntüsü aynı akışta buluşuyor.'},
-    {key:'medya',yuva:'kategori-medya',k:'03 / MEDYA · İÇERİK',kaynak:'AI ÜRETİMİ',t:'İÇERİĞİ<br><span>HAREKETE GEÇİR.</span>',d:'Fotoğraf, video ve sosyal medya için üretim.'},
-    {key:'produksiyon',yuva:'kategori-prod',k:'04 / PRODÜKSİYON',kaynak:'AI ÜRETİMİ',t:'KAMERA<br><span>AÇIK.</span>',d:'Kadraj. Kurgu. Yayın. Fikri görüntüye dönüştürüyoruz.'},
-    {key:'ai',k:'05 / AI LAB · AÇIK ETİKET',kaynak:'AI ÜRETİMİ',t:'YENİ<br><span>ARAÇLAR.</span>',d:'AI üretimi ayrı, açık ve şeffaf bir laboratuvar olarak konumlanıyor.'}
+    {key:'hero',yuva:'hero-video',k:'BTMEDYA / GİRİŞ FİLMİ',kaynak:'AI ÜRETİMİ · BTMEDYA TANITIM FİLMİ',t:'YENİ NESİL<br><span>ÜRETİM.</span>',d:'Haber, sosyal medya ve tanıtım filmi tek ekipten. Film bitince yolunu seç: kaynak ve etiket her zaman görünür.'},
+    {key:'haber',yuva:'kategori-haber',k:'02 / HABER · SAHA',kaynak:'KAYNAK DURUMU DOĞRULANIYOR',t:'ŞEHRİN<br><span>HİKÂYESİ.</span>',d:'Haber, röportaj ve saha görüntüsü aynı akışta buluşuyor.'},
+    {key:'medya',yuva:'kategori-medya',k:'03 / MEDYA · İÇERİK',kaynak:'KAYNAK DURUMU DOĞRULANIYOR',t:'İÇERİĞİ<br><span>HAREKETE GEÇİR.</span>',d:'Fotoğraf, video ve sosyal medya için üretim.'},
+    {key:'produksiyon',yuva:'kategori-prod',k:'04 / PRODÜKSİYON',kaynak:'KAYNAK DURUMU DOĞRULANIYOR',t:'KAMERA<br><span>AÇIK.</span>',d:'Kadraj. Kurgu. Yayın. Fikri görüntüye dönüştürüyoruz.'},
+    {key:'ai',k:'05 / AI LAB · AÇIK ETİKET',kaynak:'AI ÜRETİMİ · AÇIKÇA ETİKETLİ',t:'YENİ<br><span>ARAÇLAR.</span>',d:'AI üretimi ayrı, açık ve şeffaf bir laboratuvar olarak konumlanıyor.'}
   ];
+  /* Tek film (6 Ekim, kullanici istegi): anasayfada yalniz AI giris filmi
+     oynar; kaydirmali bes sahne ve kategori videolari kalkti. Film bitince
+     secim-sahnesi.js uc yolu (Haber, Sosyal Medya, Tanitim) acar. */
+  const tekFilm=root.hasAttribute('data-tek-film');
+  const ESKI_AI_FILMI=/\/assets\/media\/web\/hero-story(-mobile)?\.mp4$/;
+  if(tekFilm) scenes.splice(1);
   /* Panel atamalari: sahnenin videosunu ve rozetini degistirir. Atama yoksa
      hicbir sey yapilmaz, sayfa kendi varsayilanlariyla kalir. */
   window.btYuvalar && window.btYuvalar.then(y=>{
     scenes.forEach((s,i)=>{
       const a=s.yuva && y[s.yuva]; if(!a || a.tur!=='video') return;
+      // Tek film (6 Ekim): panelde eski AI filmine (hero-story) yapilmis atama
+      // yeni giris filminin parcasidir ve onu gecersiz kilmasin; panelden
+      // baska bir video atanirsa o yine onceliklidir.
+      if(tekFilm && ESKI_AI_FILMI.test(String(a.url||'').split('?')[0])) return;
+      if(i===0 && !approvedHeroUrl(a.url)) return;
       s.kaynak=a.gercek?'GERÇEK ÇEKİM':'AI ÜRETİMİ';
       const el=videos[i] && videos[i].querySelector('video'); if(!el) return;
       el.dataset.src=a.url; delete el.dataset.mobile;
@@ -735,6 +863,13 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
       if(el.dataset.loaded){ el.src=a.url; el.load(); if(i===active && i>0) el.play().catch(()=>{}); }
       if(i===active && kaynakEl) kaynakEl.textContent=s.kaynak;
     });
+    // Atama yoksa sayfanin varsayilan arsiv filmi oynar; o dosya
+    // medya-ozel.json gercek listesinde oldugu icin rozeti gercek cekimdir.
+    const hv0=videos[0] && videos[0].querySelector('video');
+    if(!y['hero-video'] && hv0 && /\/giris-filmi-genis\.mp4$/.test(String(hv0.dataset.src||'').split('?')[0])){
+      scenes[0].kaynak='GERÇEK ÇEKİM · BTMEDYA ARŞİVİ';
+      if(active===0 && kaynakEl) kaynakEl.textContent=scenes[0].kaynak;
+    }
     const poster=y['hero-poster'], hv=videos[0] && videos[0].querySelector('video');
     if(poster && poster.tur==='image' && hv) hv.setAttribute('poster',poster.url);
   });
@@ -751,7 +886,7 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
   const KARE_SAYISI=93;
   // Dizi bu cekimden uretildi; panel bu dosyalardan birini secmisse dizi
   // ayni icerigi gosterir ve devrede kalir.
-  const KARE_KAYNAKLARI=['/assets/hero-scrub.mp4','/assets/hero-scrub.webm','/assets/hero-mobil.mp4'];
+  const KARE_KAYNAKLARI=['/assets/media/web/hero-story.mp4','/assets/media/web/hero-story-mobile.mp4'];
   const kareYolu=i=>'/assets/hero-kare/'+String(i+1).padStart(3,'0')+'.webp';
   let kareAktif=false, tuval=null, cizer=null, kareler=[], sonKare=-1;
   function tuvalBoyut(){
@@ -792,7 +927,7 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
     for(let k=0;k<4;k++) tek();
   }
   function kareKur(){
-    if(reduced || kompakt() || tuval || !sticky) return;
+    if(tekFilm || reduced || kompakt() || tuval || !sticky) return;
     tuval=document.createElement('canvas');
     tuval.className='cinematic-kare'; tuval.setAttribute('aria-hidden','true');
     sticky.insertBefore(tuval, sticky.querySelector('.cinematic-vignette'));
@@ -803,7 +938,13 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
     Promise.resolve(window.btYuvalar||{}).then(y=>{
       const yabanci=scenes.some(sc=>{ const a=sc.yuva && y[sc.yuva];
         return a && a.tur==='video' && !KARE_KAYNAKLARI.includes(String(a.url||'').split('?')[0]); });
-      if(yabanci){ kareKapat(); return; }
+      // Panel atamasi yoksa sayfanin varsayilan giris filmi oynar (5 Ekim'den
+      // beri gercek cekim arsiv kurgusu). Kareler eski AI filminden uretildigi
+      // icin varsayilan film o degilse dizi devreye girmez; yoksa okur AI
+      // karesini gercek film yerine gorur.
+      const heroEl=videos[0] && videos[0].querySelector('video');
+      const heroKaynak=String((y['hero-video'] && y['hero-video'].url) || (heroEl && heroEl.dataset.src) || '').split('?')[0];
+      if(yabanci || !KARE_KAYNAKLARI.includes(heroKaynak)){ kareKapat(); return; }
       const sira=[0]; for(let i=8;i<KARE_SAYISI;i+=8) sira.push(i);
       for(let i=1;i<KARE_SAYISI;i++) if(!sira.includes(i)) sira.push(i);
       kareYukle(sira);
@@ -818,7 +959,9 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
      sonra atanan videoyla degistiriliyordu (mobilde ~1,1 MB bosa). Bu
      sirada video afisi gorunur. */
   let yuvalarOkundu=false; const bekleyen=new Set();
-  Promise.resolve(window.btYuvalar||{}).finally(()=>{ yuvalarOkundu=true; bekleyen.forEach(v=>{ loadVideo(v); const el=v.querySelector('video'); if(el && videos.indexOf(v)===active && (active>0||kompakt()) && !reduced) el.play().catch(()=>{}); }); bekleyen.clear(); });
+  // 6 Ekim: tek filmde film önce sesli denenir (film-ses.js); diğer videolar sessiz.
+  const oynat=el=>{ const p=window.btFilmOynat?window.btFilmOynat(el):el.play(); if(p&&p.catch) p.catch(()=>{}); };
+  Promise.resolve(window.btYuvalar||{}).finally(()=>{ yuvalarOkundu=true; bekleyen.forEach(v=>{ loadVideo(v); const el=v.querySelector('video'); if(el && videos.indexOf(v)===active && (active>0||kompakt()||tekFilm) && !reduced) oynat(el); }); bekleyen.clear(); });
   function loadVideo(v){
     if(!v) return;
     if(!yuvalarOkundu){ bekleyen.add(v); return; }
@@ -826,9 +969,21 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
     if(!el || el.dataset.loaded) return;
     let src=mobile() && el.dataset.mobile ? el.dataset.mobile : el.dataset.src;
     // hero-scrub 1280x720 ve 8,7 MB; ayni cekimin dikey kesimi 0,9 MB.
-    if(mobile() && /\/hero-scrub\.(?:mp4|webm)$/.test(src||'')) src='/assets/hero-mobil.mp4';
+    if(mobile() && /\/hero-story\.mp4$/.test(src||'')) src='/assets/media/web/hero-story-mobile.mp4';
     if(!src) return;
-    el.dataset.loaded='1'; el.src=src; el.load();
+    // H.264 cozemeyen tarayicida (codec'siz Chromium/Firefox) varsayilan
+    // giris filminin WebM kopyasi oynar; panel atamasina dokunulmaz.
+    if(el.dataset.webm && /\/giris-(ai|filmi)(-genis)?\.mp4$/.test(String(src).split('?')[0]) && !(mobile() && el.dataset.mobile) && !el.canPlayType('video/mp4; codecs="avc1.42E01E"')) src=el.dataset.webm;
+    el.dataset.loaded='1';
+    el.addEventListener('error',()=>{
+      el.dataset.loaded='';
+      el.removeAttribute('src');
+      el.load();
+      const poster=el.getAttribute('poster');
+      if(poster) el.closest('.cinematic-video')?.classList.add('video-load-failed');
+    },{once:true});
+    el.addEventListener('loadeddata',()=>el.closest('.cinematic-video')?.classList.remove('video-load-failed'),{once:true});
+    el.src=src; el.load();
   }
   function setScene(i,p){
     const scene=scenes[i];
@@ -840,7 +995,7 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
       root.classList.remove('beat-haber','beat-medya','beat-produksiyon','beat-ai');
       if(scene.key!=='hero') root.classList.add('beat-'+scene.key);
       // Varsayilan AI URETIMI (AGENTS.md): kaynagi bilinmeyen kare gercek sayilmaz.
-      if(kaynakEl) kaynakEl.textContent=scene.kaynak||'AI ÜRETİMİ';
+      if(kaynakEl) kaynakEl.textContent=scene.kaynak||'KAYNAK DURUMU DOĞRULANIYOR';
       if(title){title.innerHTML=scene.t;title.animate([{opacity:.35,transform:'translateY(16px)'},{opacity:1,transform:'translateY(0)'}],{duration:420,easing:'cubic-bezier(.2,.75,.2,1)'})}
       if(kicker) kicker.textContent=scene.k;
       if(lead) lead.textContent=scene.d;
@@ -850,7 +1005,7 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
         if(n===i && !kareAktif) {
           const el=v.querySelector('video');
           const sadeceAfis=kompakt() && i>0 && el && el.getAttribute('poster') && !el.dataset.loaded;
-          if(!sadeceAfis){ loadVideo(v); if(el && (i>0 || kompakt()) && !reduced) el.play().catch(()=>{}); }
+          if(!sadeceAfis){ loadVideo(v); if(el && (i>0 || kompakt() || tekFilm) && !reduced) oynat(el); }
         }
         const el=v.querySelector('video');
         if(el && n!==i) el.pause();
@@ -884,7 +1039,7 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
     if(kompakt()) return;
     const rect=root.getBoundingClientRect();
     const travel=Math.max(1,root.offsetHeight-window.innerHeight);
-    const p=Math.min(1,Math.max(0,-rect.top/travel));
+    const p=tekFilm?0:Math.min(1,Math.max(0,-rect.top/travel));
     const scene=Math.min(scenes.length-1,Math.floor(p*scenes.length));
     setScene(scene,p);
     const x=parseFloat(root.style.getPropertyValue('--hero-mx')||0);
@@ -976,20 +1131,27 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
     requestAnimationFrame(adim);
   };
   async function doldur(){
-    const [haber,medya]=await Promise.all([
+    const [haberApi,medyaApi,haberStatik,medyaStatik]=await Promise.all([
       fetch('/api/news?limit=500',{headers:{accept:'application/json'}}).then(r=>r.ok?r.json():null).catch(()=>null),
+      fetch('/data/medya-listesi.json').then(r=>r.ok?r.json():null).catch(()=>null),
+      fetch('/data/haberler.json').then(r=>r.ok?r.json():null).catch(()=>null),
       fetch('/data/medya-listesi.json').then(r=>r.ok?r.json():null).catch(()=>null)
     ]);
-    if(haber && Array.isArray(haber.items)) yaz('haber',haber.items.filter(n=>n.status==='published').length);
-    if(Array.isArray(medya)){
-      yaz('medya',medya.length);
-      yaz('video',medya.filter(m=>/\.mp4$/i.test(m.path||'')).length);
-    }
-    const kanallar=new Set([...document.querySelectorAll('a[href*="instagram.com/"],a[href*="youtube.com/@"],a[href*="tiktok.com/@"]')]
-      .map(a=>{ try{ const u=new URL(a.href); return u.hostname.replace(/^www\./,'')+u.pathname.split('/').slice(0,2).join('/'); }catch(e){ return ''; } })
-      .filter(Boolean));
+    const haberler=haberApi&&Array.isArray(haberApi.items)?haberApi.items.filter(n=>n.status==='published'):(Array.isArray(haberStatik)?haberStatik.filter(n=>n.status!=='draft'):[]);
+    const medya=Array.isArray(medyaApi)?medyaApi:(Array.isArray(medyaStatik)?medyaStatik:[]);
+    if(haberler.length) yaz('haber',haberler.length);
+    if(medya.length){yaz('medya',medya.length);yaz('video',medya.filter(m=>/\.mp4$/i.test(m.path||'')).length);}
+    /* 6 Ekim: buradaki iki regex literalinde nokta çift ters bölüyle
+       kaçırılmıştı; nokta değil ters bölü arıyordu. Video sayısı hep "—" kaldı, www'li ve
+       www'siz aynı hesap iki kez sayıldığı için kanal sayısı 7 göründü.
+       Adresler küçük harfe çevrilir; Facebook tek sayfa olduğu için (paylaşım
+       ve kimlik bağlantıları farklı yol taşır) tek kanal sayılır. */
+    const kanallar=new Set(['instagram.com/btmedyajans','youtube.com/@btmedyaajans','tiktok.com/@btmedya1010']);
+    document.querySelectorAll('a[href*="instagram.com/"],a[href*="youtube.com/@"],a[href*="tiktok.com/@"]').forEach(a=>{try{const u=new URL(a.href);kanallar.add((u.hostname.replace(/^www\./,'')+u.pathname.split('/').slice(0,2).join('/')).toLowerCase());}catch(e){}});
+    if(document.querySelector('a[href*="facebook.com/"]')) kanallar.add('facebook.com');
     yaz('kanal',kanallar.size);
   }
+
   if('IntersectionObserver' in window){
     const io=new IntersectionObserver(es=>{ if(es.some(e=>e.isIntersecting)){ io.disconnect(); doldur(); } },{rootMargin:'0px 0px -15% 0px'});
     io.observe(kutu);
@@ -1011,7 +1173,9 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
   const root=document.querySelector('.cinematic-hero');
   const dugme=root && root.querySelector('[data-hero-ses]');
   const AC=window.AudioContext||window.webkitAudioContext;
-  if(!root || !dugme || !AC) return;
+  // 6 Ekim: tek film modunda filmin kendi ses izi var (film-ses.js); sentez
+  // katman üstüne binerdi, düğmesi gizli kalır.
+  if(!root || !dugme || !AC || root.hasAttribute('data-tek-film')) return;
   dugme.hidden=false;
   const yazi=dugme.querySelector('span');
   let ac=null, ana=null, yatak=null, filtre=null, gerilim=null, gerilimFiltre=null, gurultu=null;
@@ -1126,7 +1290,8 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
  // icindeki "spor" yuzunden bir yapay zeka haberi SPOR'a dusuyordu.
  const CATS=[['balikesir','BALIKESİR',/\b(yerel|balikesir|altieylul|karesi|bandirma|edremit|ayvalik|burhaniye|gonen|susurluk|pazar|altyapi)\b/],['gundem','GÜNDEM',/\b(gundem|asayis|yangin|afet|guvenlik|trafik)\b/],['ekonomi','EKONOMİ',/\b(ekonomi|emlak|esnaf|tarim|ticaret|fiyat)\b/],['kultur','KÜLTÜR',/\b(kultur|zanaat|sanat|gastronomi|turizm|insan hikayesi|yasam|moda|etkinlik)\b/],['egitim','EĞİTİM',/\b(egitim|universite|okul|sinav)\b/],['saglik','SAĞLIK',/\b(saglik|beslenme|bakim|hastane)\b/],['spor','SPOR',/\b(spor|futbol|basketbol|turnuva)\b/],['teknoloji','TEKNOLOJİ / AI',/\b(yapay zeka|teknoloji|yazilim|dijital|ai)\b/]];
  const bul=t=>(CATS.find(x=>x[2].test(t))||[null])[0];
- const cat=n=>{const k=String(n&&n.category||'');return bul(norm(k.split('·')[0]))||bul(norm(k))||bul(norm([n&&n.title,n&&n.excerpt].join(' ')))||'diger'};
+ // Dünya ve Yaşam yalnız editoryal kategori alanından (worker ile aynı kural).
+ const cat=n=>{const k=String(n&&n.category||''),e=norm(k.split('·')[0]).trim();if(e==='dunya'||e==='yasam')return e;return bul(norm(k.split('·')[0]))||bul(norm(k))||bul(norm([n&&n.title,n&&n.excerpt].join(' ')))||'diger'};
  const quality=n=>Number(!!n&&n.source_url)*2+Number(!!n&&n.cover_url)*2+Number(!!n&&n.author)+Number(String(n&&n.body||'').length>=500)+Number(String(n&&n.published_at||'').slice(0,4)===String(new Date().getFullYear()))*2+Number(n&&n.ai_generated===true);
  window.BTMEDYA_RELEVANCE={categories:CATS.map(x=>({key:x[0],label:x[1]})),category:cat,quality};
  // Sekmeleri ve izgarayi yalniz haber filtresi (yukarida, loadNews) cizer.
@@ -1172,4 +1337,41 @@ window.btYuvalar = fetch('/api/public/slots', {headers:{accept:'application/json
   }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',bootGrowthBridge,{once:true});
   else bootGrowthBridge();
+})();
+
+/* ===== MOBILE QUICK NAV =====
+   Uzun ana sayfada mobil kullanıcıyı tekrar tekrar menüye göndermeden
+   ana içerik kümelerine ulaştırır. Aktif bölüm IntersectionObserver ile
+   belirlenir; desteklenmeyen tarayıcıda statik bağlantılar çalışmaya devam eder. */
+(function(){
+  const nav=document.querySelector('.mobile-quick-nav');
+  if(!nav) return;
+  const links=[...nav.querySelectorAll('[data-mobile-nav]')];
+  const targets=[
+    ['news',document.getElementById('news')],
+    ['media',document.getElementById('medya')],
+    ['portfolio',document.getElementById('portfoy')],
+    ['ai',document.getElementById('ai-lab')],
+    ['contact',document.getElementById('iletisim')]
+  ].filter(([,el])=>el);
+  const setActive=(key)=>{
+    links.forEach(a=>{
+      const active=a.dataset.mobileNav===key;
+      a.classList.toggle('is-active',active);
+      if(active) a.style.setProperty('--mobile-accent',a.dataset.accent||'#d9ff3f');
+      else a.style.removeProperty('--mobile-accent');
+      if(active) a.setAttribute('aria-current','page');
+      else a.removeAttribute('aria-current');
+    });
+  };
+  setActive('home');
+  if(!('IntersectionObserver' in window) || !targets.length) return;
+  const observer=new IntersectionObserver(entries=>{
+    const visible=entries.filter(e=>e.isIntersecting).sort((a,b)=>b.intersectionRatio-a.intersectionRatio);
+    if(visible.length){
+      const key=targets.find(([,el])=>el===visible[0].target)?.[0];
+      if(key) setActive(key);
+    }
+  },{rootMargin:'-18% 0px -58% 0px',threshold:[0,.15,.35,.6]});
+  targets.forEach(([,el])=>observer.observe(el));
 })();

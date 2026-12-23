@@ -1,17 +1,40 @@
+/* BTMEDYA live newsroom automation: category intelligence + admin alarm center enabled. */
 import { BtmedyaWorkflow } from "./btmedya-workflow.js";
 import { WorkflowStatusDO } from "./workflow-status-do.js";
 import { renderNewsPage } from "./news-page.js";
-import { socialProviderStatus } from "./social-platforms.js";
-import { runNewsIntelligence, newsIntelligenceStatus } from "./news-intelligence.js";
+import { renderLiveHomepage } from "./homepage-live-content.js";
+import { socialProviderStatus, metricoolConnectedNetworks } from "./social-platforms.js";
+import { ensureContentTaxonomy, normalizeContentTaxonomy, saveContentTaxonomy } from "./content-taxonomy.js";
+import { runNewsIntelligence, newsIntelligenceStatus, enrichNewsIntelligenceSources } from "./news-intelligence.js";
+import { merakRadariCalistir, merakRadariDurumu, ozelHaberPaketiUret } from "./merak-radari.js";
 import { recoveryPasswordValid } from "./auth-recovery.js";
-import { salesApi } from "./sales-router.js";
+import { runAutopilot, autopilotPolicy, setAutopilotPolicy, autopilotStatus, connectionMatrix, referenceDraft, generateAutopilotImage } from "./autopilot.js";
+import { salesApi, satisOzeti } from "./sales-router.js";
+import { aramaMotoruBildir } from "./arama-motoru.js";
+import { KATEGORILER as SITE_KATEGORILERI, BALIKESIR_ILCELERI, kategoriCoz, kategoridenMi, kategoriAlanlari, kategoriNormal } from "./kategori-sistemi.js";
+import { agencySupervisorApi, runAgencySupervisor } from "./agency-supervisor.js";
+import { ensureBtmedyaCore, btmedyaCoreApi } from "./btmedya-core.js";
+import { siteOsApi, runSiteOsChecks } from "./site-os.js";
+import { windsorAnalyticsApi } from "./windsor-analytics.js";
+import { manualIntegrationApi } from "./manual-integrations.js";
 // Panelde "Planlandı" yapilan sosyal gonderileri Metricool'a teslim eder.
 // src/metricool-scheduler.js yazilmis ama hicbir yere baglanmamisti.
 import { processMetricoolQueue, metricoolDurumu, disTeslimKaydet, teslimDurumlari } from "./metricool-scheduler.js";
+import { processDirectSocialQueue, directSocialApi, queueAutopilotSocial } from "./direct-social.js";
+import { tiktokApi } from "./tiktok-direct.js";
+import { youtubeApi } from "./youtube-direct.js";
+import { xApi } from "./x-direct.js";
+import { whatsappApi } from "./whatsapp-cloud.js";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { aiGorunurluk, ICERIK_SINYALI } from "./ai-gorunurluk.js";
-import { sabahMasasi, sabahAyarlari, sabahAyarlariYaz, sabahRaporu, KATEGORILER, kategoriIsle } from "./sabah-masasi.js";
-import { ayarlariOku, ayarlariYaz, platformSluglari, sonrakiYuva, altyazi, varlikVar, kapakKunyesi, yayinlananlariIsaretle, gecikenleriKaydir } from "./sosyal-otomasyon.js";
+import { sabahMasasi, sabahAyarlari, sabahAyarlariYaz, sabahRaporu, KATEGORILER, kategoriIsle, yanitMetni, jsonAyikla, kapakMetinleriOku } from "./sabah-masasi.js";
+import { ayarlariOku, ayarlariYaz, platformSluglari, sonrakiYuva, altyazi, varlikVar, kapakKunyesi, yayinlananlariIsaretle, gecikenleriKaydir, statikGorselAiMi } from "./sosyal-otomasyon.js";
+import { zincirDurumu } from "./yayin-zinciri.js";
+import { kaynakKaydet, kaynakListele, kaynakGuncelle, kaynakOzeti, kaynakBaglaHaber, ensureKaynakMasasiTables } from "./kaynak-masasi.js";
+import { sosyalTekillemeAyir, sosyalTekillemeBagla, sosyalTekillemeBirak, sosyalTekillemeSil, ensureSosyalParmakTablosu } from "./sosyal-dedupe.js";
+import { gmailIntegrationApi } from "./gmail-ingest.js";
+import { publicationGuard, appendMediaRightsNote } from "./editorial-guardrails.js";
+import { haberHavuzuApi } from "./haber-havuzu.js";
 /* BTMEDYA Worker — birleşik API
  * 1) Haber CMS  (D1 tablo: news)        — /api/news, /api/admin/news
  * 2) Medya Kasası (D1 tablo: media, R2) — /api/media*, /api/public/media, /api/export, /media/*, /api/login, /api/logout
@@ -20,12 +43,48 @@ import { ayarlariOku, ayarlariYaz, platformSluglari, sonrakiYuva, altyazi, varli
  */
 
 const json = (data, status=200, headers={}) => new Response(JSON.stringify(data), {status, headers:{'content-type':'application/json; charset=utf-8', 'cache-control':'no-store', ...headers}});
+/* Yönetim çubuğu bayrağı (11 Ekim, kullanıcı isteği: "admin panelini siteye
+   entegre et"). Herkese açık sayfalar yönetim kısayollarını yalnız bu çerez
+   varsa gösterir (public/yonetim-cubugu.js). Gizli bilgi taşımaz: oturum
+   bt_admin'de, HttpOnly ve imzalı kalır; /admin/ ve /api/admin/* yine Access
+   + oturum ister. Bayrağı elle yazan biri yalnız giriş ekranına giden
+   bağlantılar görür. */
+const YONETICI_BAYRAGI = 'bt_yonetici=1; Path=/; Secure; SameSite=Lax';
+function oturumYaniti(token) {
+  const h = new Headers({'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
+  h.append('set-cookie', `bt_admin=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=86400; Priority=High`);
+  h.append('set-cookie', YONETICI_BAYRAGI + '; Max-Age=86400');
+  return new Response(JSON.stringify({ok:true}), {status:200, headers:h});
+}
 const text = (data, status=200, headers={}) => new Response(data, {status, headers:{'content-type':'text/plain; charset=utf-8', ...headers}});
+const KANONIK_HOST = "btmedya.com.tr";
+const IKINCIL_HOSTLAR = new Set(["btmedyaajans.com"]);
+function kanonikHedef(host){
+  const h=String(host||"").toLowerCase();
+  if(h===KANONIK_HOST) return null;
+  if(h==="www."+KANONIK_HOST || IKINCIL_HOSTLAR.has(h) || IKINCIL_HOSTLAR.has(h.replace(/^www\./,''))) return KANONIK_HOST;
+  return null;
+}
 
 /* ---------- yardımcılar (medya kasası) ---------- */
 function b64url(bytes){ return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
 function unb64url(s){ s=s.replace(/-/g,'+').replace(/_/g,'/'); while(s.length%4)s+='='; return Uint8Array.from(atob(s),c=>c.charCodeAt(0)); }
 async function hmac(secret, message){ const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']); return b64url(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(message))); }
+function constantTimeEqual(a,b){
+  const x=new TextEncoder().encode(String(a||''));
+  const y=new TextEncoder().encode(String(b||''));
+  let diff=x.length^y.length;
+  const n=Math.max(x.length,y.length);
+  for(let i=0;i<n;i++) diff|=(x[i]||0)^(y[i]||0);
+  return diff===0;
+}
+// Admin oturum anahtari, iki ayri Cloudflare Secret'tan turetilir.
+// MEDIA_SIGNING_SECRET yoksa gecici geriye uyumluluk icin yalnizca oturum secret'i kullanilir.
+function oturumAnahtari(env){
+  const oturum=env.ADMIN_SESSION_SECRET_SECRET || env.ADMIN_SESSION_SECRET || '';
+  if(!oturum) return '';
+  return env.MEDIA_SIGNING_SECRET ? oturum+'\u0000'+env.MEDIA_SIGNING_SECRET : oturum;
+}
 async function medyaListesi(env, origin){
   if(!env || !env.ASSETS) return [];
   try{
@@ -35,27 +94,31 @@ async function medyaListesi(env, origin){
     return Array.isArray(j) ? j : [];
   }catch{ return []; }
 }
-async function sessionToken(secret){ const payload=b64url(new TextEncoder().encode(JSON.stringify({iat:Date.now(),exp:Date.now()+7*86400000,role:'admin'}))); return payload+'.'+await hmac(secret,payload); }
+const ADMIN_SESSION_TTL_MS=24*60*60*1000;
+async function sessionToken(secret){ const payload=b64url(new TextEncoder().encode(JSON.stringify({iat:Date.now(),exp:Date.now()+ADMIN_SESSION_TTL_MS,role:'admin'}))); return payload+'.'+await hmac(secret,payload); }
 async function validSession(request, secret){
   if(!secret) return false;
-  const c=request.headers.get('cookie')||''; const m=c.match(/bt_admin=([^;]+)/); if(!m) return false;
-  const [p,s]=m[1].split('.'); if(!p||!s) return false; const expected=await hmac(secret,p);
-  if(s!==expected) return false; try { return JSON.parse(new TextDecoder().decode(unb64url(p))).exp>Date.now(); } catch { return false; }
+  const c=request.headers.get('cookie')||''; const m=c.match(/(?:^|;\s*)bt_admin=([^;]+)/); if(!m) return false;
+  const [p,s]=m[1].split('.'); if(!p||!s) return false;
+  const expected=await hmac(secret,p);
+  if(!constantTimeEqual(s,expected)) return false;
+  try {
+    const payload=JSON.parse(new TextDecoder().decode(unb64url(p)));
+    const now=Date.now();
+    return payload.role==='admin' && Number.isFinite(payload.iat) && Number.isFinite(payload.exp)
+      && payload.iat<=now+60000 && payload.exp>now && payload.exp-payload.iat<=ADMIN_SESSION_TTL_MS+60000;
+  } catch { return false; }
 }
 async function signedMediaUrl(request, key, secret, ttl=86400){
   const u=new URL(request.url); const exp=Math.floor(Date.now()/1000)+ttl; const msg=`${key}:${exp}`; const sig=await hmac(secret,msg); return `${u.origin}/media/${key}?exp=${exp}&sig=${encodeURIComponent(sig)}`;
 }
 
-// Medya depolama katmanı: üretim bucket'ı birincildir, eski arşiv bucket'ı yalnızca fallback'tir.
-// Böylece yanlış R2 eşleşmesi mevcut dosyaları görünmez kılmaz ve hiçbir dosya taşınmadan/silinmeden erişilebilir kalır.
+// Medya depolama katmanı: üretimde tek kaynak btmedya-media bucket'ıdır.
+// Eski bucket silindiği için artık başarısız bir fallback veya yanlış başarı sinyali üretilmez.
 async function getMediaObject(env, key){
   if(env.MEDIA){
     const obj=await env.MEDIA.get(key).catch(()=>null);
     if(obj) return {obj,source:'r2'};
-  }
-  if(env.LEGACY_MEDIA){
-    const obj=await env.LEGACY_MEDIA.get(key).catch(()=>null);
-    if(obj) return {obj,source:'r2-legacy'};
   }
   return {obj:null,source:null};
 }
@@ -85,6 +148,10 @@ async function listR2Media(bucket, source, {q='',cat=''}={}){
       if(cat && category!==cat) continue;
       if(q && !key.toLowerCase().includes(q.toLowerCase())) continue;
       const isVideo=/\.(mp4|webm|mov|m4v)$/i.test(key) || /^video\//i.test(mime);
+      /* 5 Ekim 2026 R2 denetiminde 348 B'lık MP4 test nesneleri görüldü.
+         Geçerli prodüksiyon videoları bu boyutun çok üzerinde; bozuk/test
+         videoların public arşivde kart olarak görünmesini engelle. */
+      if(isVideo && Number(x.size||0) < 10 * 1024) continue;
       out.push({
         id:(source==='r2-legacy'?'legacy-':'r2-')+b64url(new TextEncoder().encode(key)).slice(0,24),
         key,
@@ -110,31 +177,36 @@ async function listR2Media(bucket, source, {q='',cat=''}={}){
   } while(cursor);
   return out;
 }
-async function listLegacyMedia(env, opts={}){
-  return listR2Media(env.LEGACY_MEDIA,'r2-legacy',opts);
-}
-
 async function validMediaSig(key, exp, sig, secret){
   if(!secret || !exp || !sig || Number(exp)<Math.floor(Date.now()/1000)) return false;
   return (await hmac(secret,`${key}:${exp}`))===sig;
 }
 
-/* Login koruması: KV bağlıysa IP başına 15 dakikada en fazla 5 başarısız deneme.
-   KV henüz bağlanmamış production'da davranış bozulmasın diye kontrollü olarak pas geçilir. */
+/* Login koruması: KV yoksa veya erişilemiyorsa kimlik doğrulama fail-closed çalışır.
+   IP adresi KV anahtarında açık tutulmaz; SHA-256 özeti kullanılır. */
 const RATE_LIMIT_MAX=5;
 const RATE_LIMIT_WINDOW_S=15*60;
 async function checkRateLimit(env, ip){
-  if(!env.KV) return {allowed:true,remaining:RATE_LIMIT_MAX};
-  const key=`ratelimit:login:${ip}`;
-  const raw=await env.KV.get(key).catch(()=>null);
-  const count=raw ? Number(raw) : 0;
-  if(count>=RATE_LIMIT_MAX) return {allowed:false,remaining:0};
-  await env.KV.put(key,String(count+1),{expirationTtl:RATE_LIMIT_WINDOW_S}).catch(()=>{});
-  return {allowed:true,remaining:RATE_LIMIT_MAX-count-1};
+  if(!env.KV) return {allowed:false,unavailable:true,remaining:0};
+  try {
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(ip||'unknown')));
+    const key='ratelimit:login:'+b64url(digest);
+    const raw=await env.KV.get(key);
+    const parsed=raw===null?0:Number(raw);
+    const count=Number.isSafeInteger(parsed)&&parsed>=0?parsed:0;
+    if(count>=RATE_LIMIT_MAX) return {allowed:false,remaining:0};
+    await env.KV.put(key,String(count+1),{expirationTtl:RATE_LIMIT_WINDOW_S});
+    return {allowed:true,remaining:RATE_LIMIT_MAX-count-1};
+  } catch {
+    return {allowed:false,unavailable:true,remaining:0};
+  }
 }
 async function clearRateLimit(env, ip){
   if(!env.KV) return;
-  await env.KV.delete(`ratelimit:login:${ip}`).catch(()=>{});
+  try {
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(ip||'unknown')));
+    await env.KV.delete('ratelimit:login:'+b64url(digest));
+  } catch {}
 }
 async function recordAutomationHeartbeat(env){
   const now=new Date().toISOString();
@@ -184,7 +256,7 @@ async function sendContactEmail(env, msg){
 /* ---------- Cloudflare Workflow API ---------- */
 async function workflowApi(request, env, url) {
   if (!url.pathname.startsWith('/api/workflow/')) return null;
-  if (!(await validSession(request, env.ADMIN_SESSION_SECRET_SECRET))) {
+  if (!(await validSession(request, oturumAnahtari(env)))) {
     return json({ok:false,error:'Yetkisiz'},401);
   }
   if (!env.BTMEDYA_WORKFLOW) {
@@ -231,6 +303,7 @@ async function workflowApi(request, env, url) {
   return json({ok:false,error:'Workflow endpoint bulunamadı'},404);
 }
 
+
 /* ---------- Haber CMS API ---------- */
 /* IndexNow: yayinlanan haberin adresini Bing, Yandex ve IndexNow'u kullanan
    diger arama motorlarina aninda bildirir; tarayicinin site haritasini bir
@@ -238,68 +311,138 @@ async function workflowApi(request, env, url) {
    geregi public/57fb863171638cffa9cdfb3913627b57.txt olarak yayinda); gizli degil, alan adinin
    sahipligini kanitlar. Google IndexNow kullanmaz; Google icin site haritasi
    ve Search Console gecerlidir. Bildirim basarisiz olursa yayin etkilenmez. */
-const INDEXNOW_ANAHTAR = '57fb863171638cffa9cdfb3913627b57';
-function indexNowBildir(ctx, origin, slug){
-  if(!slug) return;
-  const host = new URL(origin).host;
-  if(host !== 'btmedya.com.tr') return; // yerel ve onizleme ortamlarindan bildirim gitmesin
-  const is = fetch('https://api.indexnow.org/indexnow', {
-    method:'POST', headers:{'content-type':'application/json; charset=utf-8'},
-    body: JSON.stringify({host, key:INDEXNOW_ANAHTAR, keyLocation:`https://${host}/${INDEXNOW_ANAHTAR}.txt`,
-      urlList:[`https://${host}/haberler/${encodeURIComponent(slug)}`]}),
-    signal: AbortSignal.timeout(5000)
-  }).then(r => { if(!r.ok && r.status!==202) console.error('[indexnow]', r.status); })
-    .catch(e => console.error('[indexnow]', e?.message || e));
-  if(ctx?.waitUntil) ctx.waitUntil(is);
+// Tek bildirim yolu src/arama-motoru.js'dedir; admin ve otomasyon aynı
+// fonksiyonu kullanır (tek/çoklu slug kabul eder).
+function indexNowBildir(ctx, origin, slug){ return aramaMotoruBildir(ctx, origin, slug); }
+
+async function merakRadariApi(request, env, url){
+  if(!url.pathname.startsWith('/api/admin/merak-radari')) return null;
+  if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
+  if(url.pathname==='/api/admin/merak-radari' && request.method==='POST'){
+    return json(await merakRadariCalistir(env,{limit:16}));
+  }
+  if(url.pathname==='/api/admin/merak-radari' && request.method==='GET'){
+    return json(await merakRadariDurumu(env));
+  }
+  const paket=url.pathname.match(/^\/api\/admin\/merak-radari\/firsat\/(\d+)\/paket$/);
+  if(paket && request.method==='POST'){
+    return json(await ozelHaberPaketiUret(env,{id:Number(paket[1])}));
+  }
+  const durum=url.pathname.match(/^\/api\/admin\/merak-radari\/firsat\/(\d+)$/);
+  if(durum && request.method==='PATCH'){
+    if(!env.DB) return json({ok:false,error:'D1 bağlı değil'},503);
+    const body=await request.json().catch(()=>({}));
+    const izinli=['önerildi','hazırlanıyor','çekim','yayında','arsiv'];
+    const status=String(body.status||'önerildi');
+    if(!izinli.includes(status)) return json({ok:false,error:'Geçersiz durum'},400);
+    const r=await env.DB.prepare('UPDATE ozel_haber_firsatlari SET durum=?,updated_at=? WHERE id=?').bind(status,new Date().toISOString(),Number(durum[1])).run();
+    return json({ok:true,changed:Number(r.meta?.changes||0)>0});
+  }
+  return json({ok:false,error:'Merak Radarı endpoint bulunamadı'},404);
 }
 
 async function newsApi(request, env, url, ctx){
+  const merakApi=await merakRadariApi(request,env,url); if(merakApi) return merakApi;
+
   if(url.pathname==='/api/admin/news-intelligence' && (request.method==='GET'||request.method==='POST')){
-    if(!(await validSession(request, env.ADMIN_SESSION_SECRET_SECRET))) return json({ok:false,error:'Yetkisiz'},401);
-    if(request.method==='POST') return json(await runNewsIntelligence(env,{limit:12}));
+    if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
+    if(request.method==='POST') return json(await runNewsIntelligence(env,{limit:16}));
     return json(await newsIntelligenceStatus(env));
   }
 
+  if(url.pathname==='/api/public/category-feed' && request.method==='GET'){
+    const sourceUrl=new URL('/api/news?limit=100',url.origin);
+    const source=await newsApi(new Request(sourceUrl,{headers:{accept:'application/json'}}),env,sourceUrl,ctx);
+    const data=await source.json().catch(()=>({items:[]}));
+    const groups=new Map();
+    for(const item of (data.items||[])){
+      const categories=String(item.category||'Haber').split(/[·,/|]/).map(x=>x.trim()).filter(Boolean);
+      for(const category of [...new Set(categories)]){
+        if(!groups.has(category)) groups.set(category,[]);
+        groups.get(category).push({slug:item.slug,title:item.title,excerpt:item.excerpt||'',cover_url:item.cover_url||null,published_at:item.published_at||item.original_date||null,url:`/haberler/${encodeURIComponent(item.slug||'')}.html`});
+      }
+    }
+    return json({ok:true,source:data.source||'live',updated_at:new Date().toISOString(),categories:[...groups.entries()].map(([category,items])=>({category,count:items.length,items:items.slice(0,6)}))});
+  }
+
+  const alertMatch=url.pathname.match(/^\/api\/admin\/news-intelligence\/alerts\/(\d+)$/);
+  if(alertMatch && request.method==='PATCH'){
+    if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
+    if(!env.DB) return json({ok:false,error:'D1 not configured'},503);
+    const b=await request.json().catch(()=>({}));
+    const status=String(b.status||'acknowledged');
+    if(!['new','acknowledged'].includes(status)) return json({ok:false,error:'Geçersiz durum'},400);
+    const at=status==='acknowledged'?new Date().toISOString():null;
+    const r=await env.DB.prepare('UPDATE news_intelligence_alerts SET status=?,acknowledged_at=? WHERE id=?').bind(status,at,Number(alertMatch[1])).run();
+    return json({ok:true,changed:Number(r.meta?.changes||0)>0});
+  }
+
   if(url.pathname==='/api/public/social-feed' && request.method==='GET'){
-    const r=await env.ASSETS.fetch(new Request(new URL('/data/social-feed.json',url.origin)));
-    if(!r.ok) return json({ok:false,error:'Sosyal akış snapshot bulunamadı'},404);
-    const snapshot=await r.json().catch(()=>({}));
+    /* Sosyal akış public katmanı dış veri sağlayıcısına bağımlı değildir.
+       Snapshot okunamazsa endpoint 500 üretmek yerine doğrulanmış profil
+       kabuğunu döndürür; böylece ana sayfa sessizce fallback mesajına düşmez. */
+    let snapshot={profiles:[],items:[],generated_at:null,source:'snapshot-fallback'};
+    try{
+      if(env.ASSETS){
+        const r=await env.ASSETS.fetch(new Request(new URL('/data/social-feed.json',url.origin)));
+        if(r.ok){
+          const parsed=await r.json().catch(()=>null);
+          if(parsed && typeof parsed==='object') snapshot=parsed;
+        }
+      }
+    }catch(e){
+      console.error('[social-feed] snapshot okunamadı:',e?.message||e);
+    }
     const live=socialProviderStatus(env);
-    const profiles=Array.isArray(snapshot.profiles)?snapshot.profiles.map(p=>{
+    const fallbackProfiles=[
+      {key:'instagram',label:'Instagram',url:'https://www.instagram.com/btmedyajans/',status:'verification_pending',note:'Metricool bağlantısı doğrulanıyor.'},
+      {key:'facebook',label:'Facebook · busetuncayy10',url:'https://www.facebook.com/profile.php?id=100080226545931',status:'connected_identity',note:'Metricool Brand 6858384 içinde doğrulanmış Facebook Sayfası; Page ID 107923075188798'},
+      {key:'threads',label:'Threads · @busetuncayy10',url:'https://www.threads.com/@busetuncayy10',status:'profile_only',note:'Profil bağlantısı eklendi; resmi otomatik yayın adapteri henüz etkin değil.'},
+      {key:'youtube',label:'YouTube',url:'https://www.youtube.com/@BTmedyaAjans',status:'connected_identity',note:'YouTube kanal kimliği doğrulandı.'},
+      {key:'tiktok',label:'TikTok',url:'https://www.tiktok.com/@btmedya1010',status:'publishing_verified',note:'TikTok yayın durumu doğrulandı.'}
+    ];
+    const sourceProfiles=Array.isArray(snapshot.profiles)&&snapshot.profiles.length?snapshot.profiles:fallbackProfiles;
+    const profiles=sourceProfiles.map(p=>{
       const state=live[p.key];
-      if(!state) return p;
+      // Keep connector-verified snapshot status when the site's separate Worker token is absent.
+      if(!state||!state.configured) return p;
       return {
         ...p,
-        status: state.configured ? 'connected' : (state.connected ? 'connection_pending_token' : (state.missing?.includes('Metricool bağlantısı') ? 'verification_pending' : 'not_configured')),
-        note: state.configured
-          ? 'Metricool bağlantısı Worker tarafından canlı yapılandırmadan doğrulanıyor.'
-          : (state.note || p.note || '')
+        status: state.connected ? 'publishing_verified' : 'connected_identity',
+        note: state.note || p.note || ''
       };
-    }):[];
+    });
     return json({
       ...snapshot,
-      generated_at:new Date().toISOString(),
-      source:'Metricool+live-connection',
+      generated_at:snapshot.generated_at||null,
+      served_at:new Date().toISOString(),
+      source:snapshot.source||'snapshot-fallback',
       live_connections:live,
-      profiles
+      profiles,
+      items:Array.isArray(snapshot.items)?snapshot.items:[]
     },200,{'cache-control':'public, max-age=300'});
   }
 
   if(url.pathname==='/api/health'){
-    const [r2Probe,legacyProbe]=await Promise.all([
-      env.MEDIA ? env.MEDIA.list({limit:200}).catch(()=>null) : null,
-      env.LEGACY_MEDIA ? env.LEGACY_MEDIA.list({limit:200}).catch(()=>null) : null
-    ]);
+    const r2Probe=env.MEDIA ? await env.MEDIA.list({limit:200}).catch(()=>null) : null;
     const mediaLike=/\.(?:jpe?g|png|webp|gif|mp4|webm|mov|m4v|mp3|wav|m4a)$/i;
     const mediaCount=(probe)=>Array.isArray(probe?.objects)?probe.objects.filter(o=>{
       const key=String(o.key||'');
       const mime=String(o.httpMetadata?.contentType||'');
       return mediaLike.test(key)||/^(image|video|audio)\//i.test(mime);
     }).length:0;
+    const mediaSchemaRequired=['key','original_name','mime','size','category','tags','title','description','alt_text','published','slot','sort_order','created_at','updated_at','ai_generated'];
+    let mediaSchema={ok:null,missing:[],error:'D1 schema probe deferred to the read-only control-plane audit'};
+    const mediaSchemaCacheKey='health:media-schema:v2';
+    const cachedMediaSchema=env.KV ? await env.KV.get(mediaSchemaCacheKey,'json').catch(()=>null) : null;
+    if(cachedMediaSchema && typeof cachedMediaSchema.ok==='boolean'){
+      mediaSchema=cachedMediaSchema;
+    }else if(!env.DB) mediaSchema={ok:false,missing:mediaSchemaRequired,error:'D1 not configured'};
     return json({
-      ok:true,service:'btmedya',cms:!!env.DB,r2:!!env.MEDIA,legacyR2:!!env.LEGACY_MEDIA,
-      r2Objects:!!r2Probe?.objects?.length,legacyR2Objects:!!legacyProbe?.objects?.length,
-      r2MediaObjects:mediaCount(r2Probe),legacyR2MediaObjects:mediaCount(legacyProbe),
+      ok:true,service:'btmedya',cms:!!env.DB,r2:!!env.MEDIA,
+      mediaSchema,
+      r2Objects:!!r2Probe?.objects?.length,
+      r2MediaObjects:mediaCount(r2Probe),
       admin:!!env.ADMIN_PASSWORD_SECRET && !!env.ADMIN_SESSION_SECRET_SECRET,mail:!!env.RESEND_API_KEY,
       // Dagitim bekcisi (.github/workflows/dagitim-bekcisi.yml) bu zamani
       // commit zamaniyla karsilastirir: derleme sessizce duserse canli
@@ -313,16 +456,101 @@ async function newsApi(request, env, url, ctx){
      repository içindeki gerçek BTMEDYA arşivi güvenli bir salt-okur
      fallback olarak kullanılır. Böylece canlı site boş kalmaz. */
   if(url.pathname==='/api/news' && request.method==='GET'){
-    const limit=Math.min(Number(url.searchParams.get('limit'))||100,100);
+    const limit=Math.min(Number(url.searchParams.get('limit'))||100,500);
+    /* Canlı vitrin yalnızca kısa haber kartı verisi kullanır. Mobil ana sayfa
+       500 satırın tüm gövdelerini indirmemeli; en fazla 100 kayıt yeterlidir. */
+    const ozet=url.searchParams.get('ozet')==='1';
+    const liveOnly=url.searchParams.get('live')==='1';
+    const compact=ozet||liveOnly;
+    // Her habere kategori kimliği eklenir (src/kategori-sistemi.js): portal,
+    // ana sayfa ve uygulamalar sınıflandırmayı kendileri tahmin etmez.
+    const listeJson=(veri,...a)=>json({...veri,items:veri.items.map(n=>{const k=kategoriAlanlari(n);if(!compact)return {...n,...k};const {body,...kisa}=n;return {...kisa,...k};})},...a);
+    const liveLimit=Math.max(1,Math.min(limit,100));
+    // One shared cache per feed shape prevents crawler/client limit variants from multiplying D1 reads.
+    const liveHotKey='news:live-feed:v2';
+    const archiveHotKey='news:archive-feed:v2:'+(compact?'compact':'full');
+    let lastGood=null,archiveLastGood=null;
+    if(env.KV){
+      try{
+        if(liveOnly){
+          const hot=await env.KV.get(liveHotKey,'json');
+          if(hot&&Array.isArray(hot.items)) return listeJson({ok:true,source:'kv',items:hot.items.slice(0,liveLimit)});
+          lastGood=await env.KV.get('news:live-feed:v1:last-good','json');
+        }else{
+          const hot=await env.KV.get(archiveHotKey,'json');
+          if(hot&&Array.isArray(hot.items)) return listeJson({ok:true,source:hot.source||'kv',cache:'kv',items:hot.items.slice(0,limit)});
+          archiveLastGood=await env.KV.get('news:archive-feed:v1:last-good:'+(compact?'compact':'full'),'json');
+        }
+      }catch(e){console.warn('[news] feed KV read failed:',e?.message||e);}
+    }
+    // Public news is served from the scheduled last-good KV snapshot first.
+    // This keeps the site readable after D1's free daily row-read budget is exhausted.
+    const publishedSnapshot=await readPublishedNewsSnapshot(env);
+    if(publishedSnapshot&&Array.isArray(publishedSnapshot.items)&&publishedSnapshot.items.length){
+      let snapshotCovers=new Map();
+      try{snapshotCovers=await uretilmisKapaklar(env)||new Map();}catch(e){console.warn('[news] snapshot cover inventory unavailable:',e?.message||e);}
+      let snapshotCoverText={};
+      try{snapshotCoverText=await kapakMetinleriOku(env)||{};}catch(e){console.warn('[news] snapshot cover text unavailable:',e?.message||e);}
+      const snapshotItems=publishedSnapshot.items.map(n=>{
+        const coverUrl=kapakSec(n,snapshotCovers),coverKind=snapshotCovers.get(n.slug)||'';
+        const coverCredit=coverKind==='grafik'&&coverUrl?'BTMEDYA özgün editoryal grafik · gerçek fotoğraf değildir':n.cover_credit||n.archive_note||'';
+        return {...n,cover_url:coverUrl||n.cover_url||'',kapak_turu:coverKind,cover_credit:coverCredit,...(snapshotCoverText[n.slug]?{kapak_metni:snapshotCoverText[n.slug]}:{})};
+      });
+      const responseItems=snapshotItems.slice(0,liveOnly?liveLimit:limit);
+      const cacheValue=JSON.stringify({source:'kv-snapshot',items:snapshotItems,cached_at:new Date().toISOString()});
+      if(env.KV){
+        const cacheKey=liveOnly?liveHotKey:archiveHotKey;
+        await env.KV.put(cacheKey,cacheValue,{expirationTtl:900}).catch(()=>{});
+      }
+      return listeJson({ok:true,source:'kv-snapshot',cache:'kv',snapshot_at:publishedSnapshot.at,items:responseItems});
+    }
+    let kapaklar=new Map();
+    try{kapaklar=await uretilmisKapaklar(env)||new Map();}catch(e){console.error('[news] cover inventory unavailable:',e?.message||e);}
+    let kapakMetinleri={};
+    try{kapakMetinleri=await kapakMetinleriOku(env)||{};}catch(e){console.error('[news] cover text enrichment unavailable:',e?.message||e);}
     let d1Items=[];
+    let d1ReadOk=!!env.DB;
     if(env.DB){
-      const rows=await env.DB.prepare("SELECT id,slug,title,excerpt,body,category,author,cover_url,video_url,status,published_at,source_url,original_date,archive_note,updated_at FROM news WHERE status='published' ORDER BY published_at DESC LIMIT 200").all();
-      d1Items=rows.results||[];
+      try{
+        const fields=liveOnly
+          ? "SELECT id,slug,title,excerpt,category,author,cover_url,video_url,status,published_at,source_url,original_date,archive_note,updated_at"
+          : "SELECT id,slug,title,excerpt,body,category,author,cover_url,video_url,status,published_at,source_url,original_date,archive_note,updated_at";
+        const queryLimit=liveOnly?liveLimit:500;
+        const rows=await env.DB.prepare(fields+" FROM news WHERE status='published' ORDER BY COALESCE(published_at,updated_at) DESC LIMIT ?").bind(queryLimit).all();
+        d1Items=(rows.results||[]).map(n=>{
+          const coverUrl=kapakSec(n,kapaklar), coverKind=kapaklar.get(n.slug)||'';
+          const coverCredit=coverKind==='grafik'&&coverUrl?'BTMEDYA özgün editoryal grafik · gerçek fotoğraf değildir':n.cover_credit||n.archive_note||'';
+          return {...n,cover_url:coverUrl,kapak_turu:coverKind,cover_credit:coverCredit,...(kapakMetinleri[n.slug]?{kapak_metni:kapakMetinleri[n.slug]}:{})};
+        });
+      }catch(e){
+        d1ReadOk=false;
+        // Arşiv modu salt-okur fallback'i korur; canlı mod eski kayıt döndürmez.
+        console.error('[news] D1 read failed:',e?.message||e);
+        d1Items=[];
+      }
+    }
+    if(liveOnly){
+      if(!d1ReadOk){
+        if(lastGood&&Array.isArray(lastGood.items)) return listeJson({ok:true,source:'kv-stale',items:lastGood.items.slice(0,liveLimit)});
+        return listeJson({ok:false,source:'unavailable',items:[]},503);
+      }
+      const items=d1Items.slice(0,liveLimit);
+      if(env.KV){
+        const value=JSON.stringify({items,cached_at:new Date().toISOString()});
+        const writes=[env.KV.put(liveHotKey,value,{expirationTtl:300}).catch(()=>{})];
+        // An empty D1 response is not a new "last good" snapshot.
+        if(items.length) writes.push(env.KV.put('news:live-feed:v1:last-good',value,{expirationTtl:21600}).catch(()=>{}));
+        await Promise.all(writes);
+      }
+      return listeJson({ok:true,source:'d1',items});
+    }
+    if(!d1ReadOk&&archiveLastGood&&Array.isArray(archiveLastGood.items)){
+      return listeJson({ok:true,source:'kv-stale',items:archiveLastGood.items.slice(0,limit)});
     }
     try{
       const req=new Request(new URL('/data/haberler.json',url.origin));
       const asset=await env.ASSETS.fetch(req);
-      if(!asset.ok) return json({ok:true,source:d1Items.length?'d1':'static',items:d1Items.slice(0,limit)});
+      if(!asset.ok) return listeJson({ok:true,source:d1Items.length?'d1':'static',items:d1Items.slice(0,limit)});
       const archive=await asset.json();
       const staticItems=archive.map((n,i)=>({
         id:n.id||i+1,
@@ -332,7 +560,7 @@ async function newsApi(request, env, url, ctx){
         body:Array.isArray(n.body)?n.body.join('\n\n'):String(n.body||''),
         category:n.category||'Haber',
         author:n.author||'BTMEDYA',
-        cover_url:n.cover_url||`/assets/haber-kapak/${encodeURIComponent(n.slug)}.webp`,
+        cover_url:kapakSec({...n,cover_url:n.cover_url||''},kapaklar),
         video_url:n.video_url||null,
         status:'published',
         published_at:n.published_at||null,
@@ -348,29 +576,68 @@ async function newsApi(request, env, url, ctx){
         const bd=Date.parse(b.published_at||b.original_date||'')||0;
         return bd-ad;
       }).slice(0,limit);
-      return json({ok:true,source:d1Items.length?'d1+static-archive':'static-archive',items});
+      const payload={ok:true,source:d1Items.length?'d1+static-archive':'static-archive',items};
+      if(env.KV){
+        const value=JSON.stringify(payload);
+        await Promise.all([
+          env.KV.put(archiveHotKey,value,{expirationTtl:300}).catch(()=>{}),
+          env.KV.put('news:archive-feed:v1:last-good:'+(compact?'compact':'full'),value,{expirationTtl:21600}).catch(()=>{})
+        ]);
+      }
+      return listeJson(payload);
     }catch(e){
       console.error('[news] static archive fallback failed:',e);
-      return json({ok:true,source:'d1',items:d1Items.slice(0,limit)});
+      return listeJson({ok:true,source:'d1',items:d1Items.slice(0,limit)});
     }
   }
 
-  /* Admin: haber listesi */
+  /* Admin: haber listesi — arama, filtre, sayfalama ve kapak denetimi */
   if(url.pathname==='/api/admin/news' && request.method==='GET'){
-    if(!(await validSession(request, env.ADMIN_SESSION_SECRET_SECRET))) return json({ok:false,error:'Yetkisiz'},401);
+    if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
     if(!env.DB) return json({ok:false,error:'D1 not configured'},503);
-    const status=url.searchParams.get('status');
-    let sql='SELECT id,slug,title,excerpt,category,author,cover_url,status,published_at,source_url,original_date,archive_note,updated_at FROM news';
-    const args=[];
-    if(status){sql+=' WHERE status=?';args.push(status);}
-    sql+=' ORDER BY updated_at DESC LIMIT 200';
-    const rows=args.length ? await env.DB.prepare(sql).bind(...args).all() : await env.DB.prepare(sql).all();
-    return json({ok:true,items:rows.results});
+    const rawStatus=String(url.searchParams.get('status')||'draft').toLowerCase();
+    const status=['draft','published'].includes(rawStatus)?rawStatus:'';
+    const q=String(url.searchParams.get('q')||'').trim().slice(0,120);
+    const category=String(url.searchParams.get('category')||'').trim().slice(0,100);
+    const coverFilter=String(url.searchParams.get('cover')||'').toLowerCase();
+    const limit=Math.max(10,Math.min(100,Number(url.searchParams.get('limit'))||30));
+    const offset=Math.max(0,Math.min(100000,Number(url.searchParams.get('offset'))||0));
+    const kapaklar=await uretilmisKapaklar(env).catch(()=>new Map());
+    const duplicateSlugs=[...(kapaklar.tekrarSlugs||[])].slice(0,500);
+    const duplicateSet=new Set(duplicateSlugs);
+    const coverIssue="(COALESCE(cover_url,'')='' OR cover_url LIKE '%/assets/kategori-kapak/%' OR cover_url LIKE '%/assets/paylasim/%' OR (instr(lower(cover_url),'/assets/haber-kapak/')>0 AND NOT (lower(substr(cover_url,instr(lower(cover_url),'/assets/haber-kapak/')+length('/assets/haber-kapak/'),length(slug)))=lower(slug) AND substr(cover_url,instr(lower(cover_url),'/assets/haber-kapak/')+length('/assets/haber-kapak/')+length(slug),1) IN ('.','-'))))";
+    const duplicatePlaceholders=duplicateSlugs.map(()=>'?').join(',');
+    const duplicateIssue=duplicateSlugs.length?'slug IN ('+duplicatePlaceholders+')':'0';
+    const where=[]; const args=[];
+    if(status){where.push('status=?');args.push(status);}
+    if(q){where.push('(title LIKE ? OR slug LIKE ? OR source_url LIKE ?)');const like='%'+q+'%';args.push(like,like,like);}
+    if(category){where.push('category=?');args.push(category);}
+    if(coverFilter==='problem'){where.push('('+coverIssue+' OR '+duplicateIssue+')');args.push(...duplicateSlugs);}
+    else if(coverFilter==='ok'){where.push('NOT ('+coverIssue+' OR '+duplicateIssue+')');args.push(...duplicateSlugs);}
+    const whereSql=where.length?' WHERE '+where.join(' AND '):'';
+    const totalRow=await env.DB.prepare('SELECT COUNT(*) AS total FROM news'+whereSql).bind(...args).first();
+    const rows=await env.DB.prepare(
+      'SELECT id,slug,title,excerpt,category,author,cover_url,status,published_at,source_url,original_date,archive_note,updated_at,CASE WHEN '+coverIssue+' THEN 1 ELSE 0 END AS cover_needs_review FROM news'+whereSql+' ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?'
+    ).bind(...args,limit,offset).all();
+    const summaryRows=(await env.DB.prepare('SELECT status,COUNT(*) AS total FROM news GROUP BY status').all()).results||[];
+    const summary={draft:0,published:0};
+    for(const item of summaryRows) if(item.status in summary) summary[item.status]=Number(item.total||0);
+    const categories=(await env.DB.prepare("SELECT DISTINCT category FROM news WHERE COALESCE(category,'')<>'' ORDER BY category").all()).results||[];
+    const items=(rows.results||[]).map(row=>{
+      const display=kapakSec(row,kapaklar)||'';
+      const suggested=display && display!==row.cover_url ? display : '';
+      const tur=String(kapaklar.get(row.slug)||'');
+      return {...row,display_cover_url:display,suggested_cover_url:suggested,
+        suggested_media_rights:tur==='grafik'?'btmedya':tur==='ai'?'ai_original':'',
+        cover_needs_review:Boolean(row.cover_needs_review)||duplicateSet.has(row.slug)};
+    });
+    const total=Number(totalRow?.total||0);
+    return json({ok:true,items,total,limit,offset,has_more:offset+items.length<total,summary,categories:categories.map(x=>x.category)});
   }
 
   /* Admin: haber ekle / güncelle (slug ile upsert) */
   if(url.pathname==='/api/admin/news' && request.method==='POST'){
-    if(!(await validSession(request, env.ADMIN_SESSION_SECRET_SECRET))) return json({ok:false,error:'Yetkisiz'},401);
+    if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
     if(!env.DB) return json({ok:false,error:'D1 not configured'},503);
     const b=await request.json().catch(()=>null);
     if(!b || typeof b!=='object') return json({ok:false,error:'Geçersiz JSON'},400);
@@ -378,11 +645,15 @@ async function newsApi(request, env, url, ctx){
     const title=String(b.title).trim().slice(0,240);
     const slug=String(b.slug).trim().replace(/[^a-z0-9-]/gi,'-').replace(/-+/g,'-').replace(/^-|-$/g,'').slice(0,180);
     if(!title || !slug) return json({ok:false,error:'Geçersiz başlık veya slug'},400);
-    const status=b.status==='published'?'published':'draft';
+    const requestedStatus=b.status==='published'?'published':'draft';
     const now=new Date().toISOString();
     const sourceUrl=String(b.source_url||'').trim().slice(0,2000);
     const originalDate=String(b.original_date||'').trim().slice(0,64);
-    const archiveNote=String(b.archive_note||'').trim().slice(0,2000);
+    const archiveNote=appendMediaRightsNote(String(b.archive_note||'').trim(),b.media_rights);
+    const guard=publicationGuard({slug,title,excerpt:b.excerpt,body:b.body,source_url:sourceUrl,cover_url:b.cover_url,archive_note:archiveNote,media_rights:b.media_rights});
+    if(requestedStatus==='published' && !guard.ok) return json({ok:false,error:'Yayın güvenlik kapısı geçilemedi',publication_blocked:true,seo:guard.seo,media:guard.media,reasons:guard.reasons},422);
+    const status=requestedStatus==='published'?'published':'draft';
+    const taxonomy=normalizeTaxonomy(b,b.category);
     try{
       await env.DB.prepare(`INSERT INTO news(slug,title,excerpt,body,category,author,cover_url,video_url,status,published_at,source_url,original_date,archive_note,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET title=excluded.title,excerpt=excluded.excerpt,body=excluded.body,category=excluded.category,author=excluded.author,cover_url=excluded.cover_url,video_url=excluded.video_url,status=excluded.status,published_at=excluded.published_at,source_url=excluded.source_url,original_date=excluded.original_date,archive_note=excluded.archive_note,updated_at=excluded.updated_at`)
@@ -392,40 +663,59 @@ async function newsApi(request, env, url, ctx){
         VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET title=excluded.title,excerpt=excluded.excerpt,body=excluded.body,category=excluded.category,author=excluded.author,cover_url=excluded.cover_url,video_url=excluded.video_url,status=excluded.status,published_at=excluded.published_at,updated_at=excluded.updated_at`)
         .bind(slug,title,String(b.excerpt||'').slice(0,1000),String(b.body||'').slice(0,200000),String(b.category||'').slice(0,100),String(b.author||'').slice(0,160),String(b.cover_url||'').slice(0,2000),String(b.video_url||'').slice(0,2000),status,status==='published'?(b.published_at||now):null,now).run();
     }
+    await saveContentTaxonomy(env,'news',slug,taxonomy);
+    if(sourceUrl) await kaynakBaglaHaber(env,sourceUrl,slug).catch(()=>{});
     if(status==='published') indexNowBildir(ctx, url.origin, slug);
-    return json({ok:true,slug,status});
+    return json({ok:true,slug,status,taxonomy,seo:guard.seo,media:guard.media});
   }
 
   /* Admin: haber güncelle / sil (ID ile) */
   const newsById=url.pathname.match(/^\/api\/admin\/news\/(\d+)$/);
   if(newsById){
-    if(!(await validSession(request, env.ADMIN_SESSION_SECRET_SECRET))) return json({ok:false,error:'Yetkisiz'},401);
+    if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
     if(!env.DB) return json({ok:false,error:'D1 not configured'},503);
     const id=Number(newsById[1]);
     if(request.method==='GET'){
       const row=await env.DB.prepare('SELECT * FROM news WHERE id=?').bind(id).first();
       if(!row) return json({ok:false,error:'Bulunamadı'},404);
+      const kapaklar=await uretilmisKapaklar(env);
+      const display=kapakSec(row,kapaklar)||row.cover_url||'';
+      const tur=String(kapaklar.get(row.slug)||'');
+      row.display_cover_url=display;
+      row.suggested_cover_url=display && display!==row.cover_url ? display : '';
+      row.suggested_media_rights=tur==='grafik'?'btmedya':tur==='ai'?'ai_original':'';
       return json({ok:true,item:row});
     }
     if(request.method==='PATCH'){
       const b=await request.json();
       const now=new Date().toISOString();
-      const status=b.status==='published'?'published':'draft';
-      const values=[b.title||'',b.excerpt||'',b.body||'',b.category||'',b.author||'',b.cover_url||'',b.video_url||'',status,status==='published'?(b.published_at||now):null,String(b.source_url||'').trim().slice(0,2000),String(b.original_date||'').trim().slice(0,64),String(b.archive_note||'').trim().slice(0,2000),now,id];
+      const requestedStatus=b.status==='published'?'published':'draft';
+      const sourceUrl=String(b.source_url||'').trim().slice(0,2000);
+      const archiveNote=appendMediaRightsNote(String(b.archive_note||'').trim(),b.media_rights);
+      const current=await env.DB.prepare('SELECT slug FROM news WHERE id=?').bind(id).first().catch(()=>null);
+      const guard=publicationGuard({slug:current?.slug,title:b.title,excerpt:b.excerpt,body:b.body,source_url:sourceUrl,cover_url:b.cover_url,archive_note:archiveNote,media_rights:b.media_rights});
+      if(requestedStatus==='published' && !guard.ok) return json({ok:false,error:'Yayın güvenlik kapısı geçilemedi',publication_blocked:true,seo:guard.seo,media:guard.media,reasons:guard.reasons},422);
+      const status=requestedStatus==='published'?'published':'draft';
+      const taxonomy=normalizeTaxonomy(b,b.category); const values=[b.title||'',b.excerpt||'',b.body||'',b.category||'',b.author||'',b.cover_url||'',b.video_url||'',status,status==='published'?(b.published_at||now):null,sourceUrl,String(b.original_date||'').trim().slice(0,64),archiveNote,now,id];
       try{
         await env.DB.prepare('UPDATE news SET title=?,excerpt=?,body=?,category=?,author=?,cover_url=?,video_url=?,status=?,published_at=?,source_url=?,original_date=?,archive_note=?,updated_at=? WHERE id=?').bind(...values).run();
       }catch(e){
         await env.DB.prepare('UPDATE news SET title=?,excerpt=?,body=?,category=?,author=?,cover_url=?,video_url=?,status=?,published_at=?,updated_at=? WHERE id=?')
           .bind(...values.slice(0,9),now,id).run();
       }
+      const stored=await env.DB.prepare('SELECT slug,source_url FROM news WHERE id=?').bind(id).first().catch(()=>null);
+      if(stored?.slug) await saveContentTaxonomy(env,'news',stored.slug,taxonomy);
       if(status==='published'){
-        const r=await env.DB.prepare('SELECT slug FROM news WHERE id=?').bind(id).first().catch(()=>null);
+        const r=stored;
+        if(r?.source_url) await kaynakBaglaHaber(env,r.source_url,r.slug).catch(()=>{});
         indexNowBildir(ctx, url.origin, r?.slug);
       }
-      return json({ok:true});
+      return json({ok:true,taxonomy,seo:guard.seo,media:guard.media});
     }
     if(request.method==='DELETE'){
+      const row=await env.DB.prepare('SELECT slug FROM news WHERE id=?').bind(id).first().catch(()=>null);
       await env.DB.prepare('DELETE FROM news WHERE id=?').bind(id).run();
+      if(row?.slug) await env.DB.prepare("DELETE FROM content_taxonomy WHERE entity_type='news' AND entity_id=?").bind(row.slug).run().catch(()=>{});
       return json({ok:true});
     }
   }
@@ -489,7 +779,7 @@ async function scanNewsSources(env,feedIds){
 }
 async function newsFinderApi(request,env,url){
   if(!url.pathname.startsWith('/api/admin/news-finder')) return null;
-  if(!(await validSession(request,(env.ADMIN_SESSION_SECRET_SECRET || env.ADMIN_SESSION_SECRET)))) return json({ok:false,error:'Yetkisiz'},401);
+  if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
   if(!env.DB) return json({ok:false,error:'D1 not configured'},503);
   if(request.method==='GET') return json({ok:true,feeds:NEWS_FEEDS.map(x=>({id:x.id,name:x.name,category:x.category})),openai:!!env.OPENAI_API_KEY});
   if(request.method!=='POST') return json({ok:false,error:'Method not allowed'},405,{'allow':'GET,POST'});
@@ -497,9 +787,19 @@ async function newsFinderApi(request,env,url){
   const found=await scanNewsSources(env,feedIds);
   return json({ok:true,count:found.length,items:found});
 }
+function normalizeAiDraft(value, fallback){
+  const o=value && typeof value==='object' && !Array.isArray(value) ? value : {};
+  const clean=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
+  const title=clean(o.title,500);
+  const excerpt=clean(o.excerpt,1200);
+  const body=clean(o.body,16000);
+  const social_caption=clean(o.social_caption,2500);
+  if(!title && !excerpt && !body && !social_caption) return null;
+  return {title:title||fallback.title,excerpt,body,social_caption};
+}
 async function aiDraftApi(request,env,url){
   if(url.pathname!=='/api/admin/ai-draft') return null;
-  if(!(await validSession(request,(env.ADMIN_SESSION_SECRET_SECRET || env.ADMIN_SESSION_SECRET)))) return json({ok:false,error:'Yetkisiz'},401);
+  if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
   if(request.method!=='POST') return json({ok:false,error:'Method not allowed'},405);
   if(!env.OPENAI_API_KEY) return json({ok:false,error:'OPENAI_API_KEY secret eksik'},503);
   const b=await request.json().catch(()=>({})); const title=String(b.title||'').trim().slice(0,500); const source=String(b.source||'').trim().slice(0,2000); const textIn=String(b.text||'').trim().slice(0,12000);
@@ -507,13 +807,16 @@ async function aiDraftApi(request,env,url){
   const prompt='BTMEDYA için editoryal TASLAK hazırla. Kaynak metni kopyalama. Yalnızca verilen bilgilerden hareket et, yeni olgu uydurma. Türkçe JSON üret: title, excerpt, body, social_caption. Kaynak linkini ve belirsizliği koru. Otomatik yayın yapma.\n\nBaşlık: '+title+'\nKaynak: '+source+'\nMetin: '+textIn;
   const r=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'content-type':'application/json','authorization':'Bearer '+env.OPENAI_API_KEY},body:JSON.stringify({model:'gpt-5.6-luna',input:prompt,store:false})});
   if(!r.ok) return json({ok:false,error:'AI servisi yanıt vermedi'},502); const data=await r.json();
-  const output=String(data.output_text||data.output?.flatMap(x=>x.content||[]).map(x=>x.text||'').join('')||'').trim(); let parsed=null; try{parsed=JSON.parse(output.replace(/^```json|```$/g,'').trim())}catch{}
-  return json({ok:true,draft:parsed||{title,excerpt:'',body:output,social_caption:''}});
+  const output=String(data.output_text||data.output?.flatMap(x=>x.content||[]).map(x=>x.text||'').join('')||'').trim();
+  let parsed=null; try{parsed=JSON.parse(output.replace(/^```json|```$/g,'').trim());}catch{}
+  const draft=normalizeAiDraft(parsed,{title});
+  if(draft) return json({ok:true,draft});
+  return json({ok:true,draft:{title,excerpt:'',body:'',social_caption:''},guardrail:'invalid-ai-output'});
 }
 /* ---------- Statik arşiv -> R2 eşitleme ---------- */
 async function mediaSyncApi(request, env, url){
   if(url.pathname!=='/api/admin/media-sync' || request.method!=='POST') return null;
-  if(!(await validSession(request, (env.ADMIN_SESSION_SECRET_SECRET || env.ADMIN_SESSION_SECRET)))) return json({ok:false,error:'Yetkisiz'},401);
+  if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
   if(!env.MEDIA) return json({ok:false,error:'Üretim R2 bağlı değil'},503);
   if(!env.ASSETS) return json({ok:false,error:'Statik ASSETS bağlı değil'},503);
   const body=await request.json().catch(()=>({}));
@@ -543,10 +846,335 @@ async function mediaSyncApi(request, env, url){
   }
   return json({ok:true,already:false,path:raw,source:'r2',mime,size,message:'Statik medya R2 ve D1 medya kasasına aktarıldı'});
 }
+/* ---------- Admin page inspector + safe command bridge ---------- */
+const SAFE_ADMIN_COMMANDS = new Set([
+  'news-intelligence',
+  'sabah-preview',
+  'social-drafts',
+  'automation-heartbeat'
+]);
+
+function publicPathFromInput(value){
+  try{
+    const raw=String(value||'/').trim();
+    const u=new URL(raw,'https://btmedya.com.tr');
+    if(u.hostname!=='btmedya.com.tr' || u.protocol!=='https:') return null;
+    if(/^\/(?:admin|api)(?:\/|$)/.test(u.pathname)) return null;
+    return u.pathname+u.search;
+  }catch(e){ return null; }
+}
+
+async function adminPageInspectApi(request, env, url){
+  if(url.pathname!=='/api/admin/inspect' || request.method!=='GET') return null;
+  if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
+  const path=publicPathFromInput(url.searchParams.get('path')||'/');
+  if(!path) return json({ok:false,error:'Yalnızca btmedya.com.tr üzerindeki public yollar denetlenebilir.'},400);
+  const target=new URL(path,'https://btmedya.com.tr');
+  let html='',status=200,mode='static-assets';
+  try{
+    const newsMatch=target.pathname.match(/^\/haberler\/(.+?)(?:\.html)?\/?$/);
+    if(newsMatch && newsMatch[1]){
+      const slug=decodeURIComponent(newsMatch[1]);
+      let n=null;
+      if(env.DB) n=await env.DB.prepare("SELECT * FROM news WHERE slug=? AND status='published'").bind(slug).first();
+      if(!n && env.ASSETS){
+        const asset=await env.ASSETS.fetch(new Request(new URL('/data/haberler.json',target.origin)));
+        if(asset.ok){
+          const archive=await asset.json().catch(()=>[]);
+          const a=Array.isArray(archive)?archive.find(x=>x.slug===slug):null;
+          if(a)n={id:a.id||null,slug:a.slug,title:a.title,excerpt:a.excerpt||'',body:Array.isArray(a.body)?a.body.join('\n\n'):String(a.body||''),category:a.category||'Haber',author:a.author||'BTMEDYA',cover_url:a.cover_url||'/assets/haber-kapak/'+encodeURIComponent(a.slug)+'.webp',video_url:a.video_url||null,published_at:a.published_at||null,source_url:a.source_url||null,original_date:a.original_date||null,archive_note:a.archive_note||'',updated_at:a.updated_at||null};
+        }
+      }
+      if(n){
+        let vlib=null;
+        const vid=String(n.video_url||'').match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([A-Za-z0-9_-]{11})|^([A-Za-z0-9_-]{11})$/);
+        const yid=vid?(vid[1]||vid[2]):'';
+        if(env.DB && yid)vlib=await env.DB.prepare('SELECT * FROM video_library WHERE youtube_id=?').bind(yid).first();
+        if(env.DB && !vlib)vlib=await env.DB.prepare('SELECT * FROM video_library WHERE news_slug=?').bind(slug).first();
+        const kapaklar=await uretilmisKapaklar(env);
+        const coverKind=kapaklar.get(n.slug)||'', coverUrl=kapakSec(n,kapaklar);
+        const coverCredit=coverKind==='grafik'&&coverUrl?'BTMEDYA özgün editoryal grafik · gerçek fotoğraf değildir':n.cover_credit||n.archive_note||'';
+        n={...n,cover_url:coverUrl,kapak_turu:coverKind,cover_credit:coverCredit};
+        const related=await ilgiliHaberler(env,n); html=renderNewsPage(n,target.origin,vlib,related);
+        mode='dynamic-news';
+        return json({ok:true,path,status,contentType:'text/html; charset=utf-8',html:true,mode,seo:inspectHtml(html)});
+      }
+    }
+    const response=await env.ASSETS.fetch(new Request(target.toString(),{method:'GET',headers:{accept:'text/html'}}));
+    status=response.status;
+    const contentType=response.headers.get('content-type')||'';
+    if(!contentType.includes('text/html')) return json({ok:true,path,status,contentType,html:false,mode});
+    html=await response.text();
+    return json({ok:true,path,status,contentType,html:true,mode,seo:inspectHtml(html)});
+  }catch(e){
+    return json({ok:false,error:'Sayfa alınamadı: '+String(e?.message||e)},502);
+  }
+}
+async function ilgiliHaberler(env,n){
+  if(!env.DB || !n?.slug) return [];
+  try{
+    const category=String(n.category||'').trim();
+    // Kategori indeksini kullan: tüm haberleri CASE ile sıralamak yerine
+    // önce aynı kategoriden, eksik kalırsa en yeni diğer haberlerden getir.
+    const same=await env.DB.prepare(
+      "SELECT slug,title,category,cover_url FROM news WHERE status='published' AND category=? AND slug<>? ORDER BY published_at DESC LIMIT 3"
+    ).bind(category,n.slug).all();
+    const rows=Array.isArray(same?.results)?same.results:[];
+    if(rows.length<3){
+      const rest=await env.DB.prepare(
+        "SELECT slug,title,category,cover_url FROM news WHERE status='published' AND category<>? AND slug<>? ORDER BY published_at DESC LIMIT ?"
+      ).bind(category,n.slug,3-rows.length).all();
+      rows.push(...(Array.isArray(rest?.results)?rest.results:[]));
+    }
+    const kapaklar=await uretilmisKapaklar(env);
+    return rows.slice(0,3).map(x=>({...x,cover_url:kapakSec(x,kapaklar),kapak_turu:kapaklar.get(x.slug)||''}));
+  }catch(e){
+    console.error('[news-related] query failed:',e);
+    return [];
+  }
+}
+function inspectHtml(html){
+  const pick=(re)=>{const m=html.match(re);return m?String(m[1]||'').trim():''};
+  const title=pick(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const description=pick(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i);
+  const canonical=pick(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']*)["']/i);
+  const ogImage=pick(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']*)["']/i);
+  const h1=pick(/<h1[^>]*>([\s\S]*?)<\/h1>/i).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
+  const robots=pick(/<meta[^>]+name=["']robots["'][^>]+content=["']([^"']*)["']/i);
+  const jsonLd=(html.match(/application\/ld\+json/gi)||[]).length;
+  const links=(html.match(/<a\b/gi)||[]).length;
+  const scripts=(html.match(/<script\b/gi)||[]).length;
+  const images=(html.match(/<img\b/gi)||[]).length;
+  const videos=(html.match(/<video\b/gi)||[]).length;
+  const localLinks=(html.match(/href=["']\/[^"']+/gi)||[]).length;
+  return {title,description,canonical,ogImage,robots,h1,jsonLd,links,scripts,images,videos,localLinks,titleOk:title.length>=10&&title.length<=65,descriptionOk:description.length>=50&&description.length<=170,canonicalOk:canonical.startsWith('https://btmedya.com.tr/'),h1Ok:h1.length>0,structuredDataOk:jsonLd>0};
+}
+
+async function adminAiCommandApi(request, env, url){
+  if(url.pathname!=='/api/admin/ai-command' || request.method!=='POST') return null;
+  if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
+  const body=await request.json().catch(()=>null);
+  const prompt=String(body?.prompt||'').trim().slice(0,800);
+  if(!prompt) return json({ok:false,error:'Komut boş olamaz'},400);
+
+  const allowed=[
+    {command:'news-intelligence',hints:'haber istihbaratı, haber bul, kaynakları tara, trend haberleri tara'},
+    {command:'sabah-preview',hints:'sabah masası, günlük haber özeti, sabah önizleme'},
+    {command:'social-drafts',hints:'sosyal taslak, sosyal medya taslakları, paylaşım kuyruğu'},
+    {command:'automation-heartbeat',hints:'otomasyon sağlığı, sistem sağlığı, kalp atışı'}
+  ];
+
+  let plan=null;
+  if(env.AI){
+    const system=[
+      'BTMEDYA admin komut planlayıcısısın.',
+      'Yalnız şu komutlardan birini seç: '+allowed.map(x=>x.command).join(', ')+'.',
+      'Serbest kod, SQL, shell, deploy, DNS, secret, parola veya silme komutu üretme.',
+      'Bir komutla eşleşmiyorsa command alanına "none" yaz.',
+      'Yalnız JSON döndür: {"command":"...","confidence":0,"reason":"..."}'
+    ].join('\\n');
+    try{
+      const r=await env.AI.run('@cf/openai/gpt-oss-120b',{messages:[
+        {role:'system',content:system},
+        {role:'user',content:prompt}
+      ],max_tokens:250,temperature:0});
+      const j=jsonAyikla(yanitMetni(r));
+      if(j && typeof j==='object') plan={
+        command:String(j.command||'none'),
+        confidence:Math.max(0,Math.min(1,Number(j.confidence||0))),
+        reason:String(j.reason||'').slice(0,400)
+      };
+    }catch(e){}
+  }
+  if(!plan){
+    const p=prompt.toLocaleLowerCase('tr-TR');
+    const hit=
+      /(haber|istihbarat|kaynak|trend)/.test(p)?'news-intelligence':
+      /(sabah|günlük özet|gunluk ozet)/.test(p)?'sabah-preview':
+      /(sosyal|reels|tiktok|instagram|youtube)/.test(p)?'social-drafts':
+      /(otomasyon|sistem sağlığı|sistem sagligi|heartbeat)/.test(p)?'automation-heartbeat':'none';
+    plan={command:hit,confidence:hit==='none'?0:.62,reason:hit==='none'?'Güvenli komut listesinde eşleşme bulunamadı.':'Anahtar kelime fallback planı.'};
+  }
+  if(!SAFE_ADMIN_COMMANDS.has(plan.command)){
+    return json({ok:true,plan:{...plan,command:'none'},applied:false,requiresReview:true,message:'Komut güvenli allowlist ile eşleşmedi.'});
+  }
+  return json({ok:true,plan,applied:false,requiresReview:false,message:'Plan hazır. Admin arayüzündeki Uygula düğmesiyle allowlist komutu çalıştırılabilir.'});
+}
+
+async function adminCommandApi(request, env, url){
+  if(url.pathname!=='/api/admin/command' || request.method!=='POST') return null;
+  if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
+  const body=await request.json().catch(()=>null);
+  const command=String(body?.command||'').trim();
+  if(!SAFE_ADMIN_COMMANDS.has(command)) return json({ok:false,error:'İzin verilmeyen komut'},400);
+  if(command==='news-intelligence'){
+    const result=await runNewsIntelligence(env,{limit:12});
+    return json({ok:true,command,result});
+  }
+  if(command==='sabah-preview'){
+    const result=await sabahMasasi(env,{kuru:true,deneme:false,zorla:true});
+    return json({ok:true,command,result});
+  }
+  if(command==='social-drafts'){
+    const result=await autoPrepareSocialDrafts(env,3);
+    return json({ok:true,command,result});
+  }
+  const result=await recordAutomationHeartbeat(env);
+  return json({ok:true,command,result});
+}
+
+/* ---------- Admin operation audit ---------- */
+async function ensureAdminAuditTable(env){
+  if(!env.DB) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS admin_audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '{}',
+    outcome TEXT NOT NULL DEFAULT 'ok',
+    created_at TEXT NOT NULL
+  )`).run().catch(()=>{});
+}
+async function recordAdminAudit(env, request, response){
+  if(!env.DB || request.method==='GET') return response;
+  const url=new URL(request.url);
+  if(!url.pathname.startsWith('/api/admin/')) return response;
+  try{
+    await ensureAdminAuditTable(env);
+    const action=request.method+' '+url.pathname;
+    const detail=JSON.stringify({
+      method:request.method,
+      path:url.pathname,
+      query:url.search ? url.search.slice(0,300) : '',
+      status:response?.status||0,
+      referrer:request.headers.get('referer')||'',
+      userAgent:(request.headers.get('user-agent')||'').slice(0,180)
+    });
+    await env.DB.prepare(
+      'INSERT INTO admin_audit_log(action,target,detail,outcome,created_at) VALUES(?,?,?,?,?)'
+    ).bind(action,url.pathname,detail,(response?.status||500)<400?'ok':'error',new Date().toISOString()).run();
+  }catch(e){}
+  return response;
+}
+async function adminAuditApi(request, env, url){
+  if(url.pathname!=='/api/admin/audit' || request.method!=='GET') return null;
+  if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
+  if(!env.DB) return json({ok:true,items:[]});
+  try{
+    await ensureAdminAuditTable(env);
+    const rows=await env.DB.prepare(
+      'SELECT id,action,target,detail,outcome,created_at FROM admin_audit_log ORDER BY id DESC LIMIT 150'
+    ).all();
+    const items=(rows.results||[]).map(x=>{
+      let detail={}; try{detail=JSON.parse(x.detail||'{}')}catch{}
+      return {...x,detail};
+    });
+    return json({ok:true,items});
+  }catch(e){
+    return json({ok:false,error:String(e?.message||e)},503);
+  }
+}
+
+/* ---------- Kalıcı Kaynak Masası API ---------- */
+async function kaynakMasasiApi(request,env,url){
+  if(!url.pathname.startsWith('/api/admin/sources')) return null;
+  if(!(await validSession(request,oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
+  if(!env.DB) return json({ok:false,error:'D1 not configured'},503);
+  await ensureKaynakMasasiTables(env).catch(()=>{});
+
+  if(url.pathname==='/api/admin/sources' && request.method==='GET'){
+    const data=await kaynakListele(env,{
+      q:url.searchParams.get('q')||'',
+      status:url.searchParams.get('status')||'',
+      tier:url.searchParams.get('tier')||'',
+      limit:url.searchParams.get('limit')||80
+    });
+    return json({ok:true,...data,summary:await kaynakOzeti(env)});
+  }
+  if(url.pathname==='/api/admin/sources' && request.method==='POST'){
+    const b=await request.json().catch(()=>null);
+    if(!b||typeof b!=='object') return json({ok:false,error:'Geçersiz JSON'},400);
+    const source=await kaynakKaydet(env,{
+      url:b.url,publisher:b.publisher,tier:b.tier,status:b.status,category:b.category,
+      district:b.district,license_note:b.license_note,trust_score:b.trust_score,notes:b.notes,
+      title:b.title,text:b.text,score:b.score
+    });
+    if(!source) return json({ok:false,error:'Geçerli bir http/https kaynak URL gerekli'},400);
+    return json({ok:true,item:source},201);
+  }
+  const match=url.pathname.match(/^\/api\/admin\/sources\/([^/]+)$/);
+  if(match && request.method==='PATCH'){
+    const id=decodeURIComponent(match[1]);
+    const b=await request.json().catch(()=>({}));
+    const item=await kaynakGuncelle(env,id,b||{});
+    if(!item) return json({ok:false,error:'Kaynak bulunamadı'},404);
+    return json({ok:true,item});
+  }
+  if(match && request.method==='GET'){
+    const item=await env.DB.prepare('SELECT k.*,(SELECT COUNT(*) FROM kaynak_baglantilari b WHERE b.source_id=k.id) AS link_count FROM kaynak_kayitlari k WHERE k.id=?').bind(decodeURIComponent(match[1])).first().catch(()=>null);
+    if(!item) return json({ok:false,error:'Kaynak bulunamadı'},404);
+    return json({ok:true,item});
+  }
+  return json({ok:false,error:'Method not allowed'},405,{'allow':'GET,POST,PATCH'});
+}
+
+/* ---------- BTMEDYA Autopilot API ---------- */
+async function autopilotApi(request, env, url){
+  if(!url.pathname.startsWith('/api/admin/autopilot')) return null;
+  if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
+
+  if(url.pathname==='/api/admin/autopilot' && request.method==='GET'){
+    return json(await autopilotStatus(env));
+  }
+  if(url.pathname==='/api/admin/autopilot/policy' && request.method==='GET'){
+    return json({ok:true,policy:await autopilotPolicy(env),connections:connectionMatrix(env)});
+  }
+  if(url.pathname==='/api/admin/autopilot/policy' && request.method==='PUT'){
+    const b=await request.json().catch(()=>null);
+    if(!b || typeof b!=='object') return json({ok:false,error:'Geçersiz JSON'},400);
+    try{return json({ok:true,policy:await setAutopilotPolicy(env,b)});}catch(e){return json({ok:false,error:String(e?.message||e)},503);}
+  }
+  if(url.pathname==='/api/admin/autopilot/run' && request.method==='POST'){
+    const b=await request.json().catch(()=>({}));
+    const result=await runAutopilot(env,{force:b.force===true,limit:b.limit});
+    return json(result);
+  }
+  if(url.pathname==='/api/admin/autopilot/reference-draft' && request.method==='POST'){
+    const b=await request.json().catch(()=>({}));
+    const out=await referenceDraft(env,{url:b.url,instructions:b.instructions});
+    return json(out,out.ok?200:400);
+  }
+  if(url.pathname==='/api/admin/autopilot/generate-image' && request.method==='POST'){
+    const b=await request.json().catch(()=>({}));
+    const out=await generateAutopilotImage(env,{prompt:b.prompt,category:b.category,title:b.title});
+    return json(out,out.ok?200:400);
+  }
+  if(url.pathname==='/api/admin/autopilot/connections' && request.method==='GET'){
+    return json({ok:true,connections:connectionMatrix(env)});
+  }
+  if(url.pathname==='/api/admin/autopilot/strategy' && request.method==='GET'){
+    const s=await autopilotStatus(env);
+    const competitors=s.competitors||[];
+    const queue=s.queue||[];
+    const cx=connectionMatrix(env);
+    const socialReady=cx.filter(x=>['facebook','instagram','twitter','linkedin','whatsapp'].includes(x.network) && x.connected).map(x=>x.network);
+    return json({ok:true,generated_at:new Date().toISOString(),strategy:{
+      editorial:'Kaynaklı ve taze başlıkları önce keşfet; hassas konuları editör onayına bırak.',
+      media:'Haber özgüllüğü olmayan içeriklerde BTMEDYA gerçek arşivini tercih et; AI görsellerini AI LAB olarak ayır.',
+      distribution:'Bağlı ağlarda platforma uygun kırpma/metin kullan; bağlantısı olmayan ağları yayın kuyruğuna sokma.',
+      advertising:'Reklam harcamasını otomatik artırma. Önce organik içerik performansını ve rakip görünürlüğünü ölç; reklam hesabı bağlantısı onaylandığında kampanya taslağı üret.',
+      campaignReadiness:socialReady.length?socialReady:['Meta/X/LinkedIn reklam bağlantısı gerekli'],
+      competitors:competitors.map(x=>({host:x.host,latest:x.last_title,headlines:x.headlines_seen,seen:x.last_seen_at})).slice(0,10),
+      queue:queue.slice(0,10)
+    }});
+  }
+  return json({ok:false,error:'Autopilot endpoint bulunamadı'},404);
+}
+
 /* ---------- BTMEDYA Control Center ---------- */
 async function controlCenterApi(request, env, url){
   if(url.pathname!=='/api/admin/control-center' || request.method!=='GET') return null;
-  if(!(await validSession(request, env.ADMIN_SESSION_SECRET_SECRET))) return json({ok:false,error:'Yetkisiz'},401);
+  if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
   let automation={configured:true,cron:'*/5 * * * *',lastHeartbeat:null};
   if(env.KV){
     const raw=await env.KV.get('automation:heartbeat').catch(()=>null);
@@ -556,20 +1184,35 @@ async function controlCenterApi(request, env, url){
   return json({
     ok:true,
     service:'BTMEDYA Control Center',
-    /* Calisan sosyal yayin yolu Metricool: TikTok gonderileri oradan
-       yayinlandi. Tek anahtar Instagram, Facebook, TikTok ve YouTube'u
-       birlikte kapsar; asagidaki dogrudan API anahtarlari alternatiftir. */
+    /* Metricool yayin/analitik katmani kullanilir. Bagli aglarin gercek durumu
+       Metricool hesabindan ayri olarak dogrulanir; Worker secret'in varligi
+       tek basina Instagram/Facebook/YouTube baglantisi kaniti degildir. */
     metricool,
     site:{url:'https://btmedya.com.tr/',worker:'btmedya-db',surum:surumBilgisi(env)},
-    storage:{d1:!!env.DB,r2:!!env.MEDIA,legacyR2:!!env.LEGACY_MEDIA},
-    admin:{configured:!!env.ADMIN_PASSWORD_SECRET && !!env.ADMIN_SESSION_SECRET_SECRET,mediaSigning:!!env.MEDIA_SIGNING_SECRET},
+    storage:{d1:!!env.DB,r2:!!env.MEDIA},
+    google:{
+      property:'https://btmedya.com.tr/',
+      technicalEndpoints:true,
+      robots:'https://btmedya.com.tr/robots.txt',
+      sitemap:'https://btmedya.com.tr/sitemap.xml',
+      newsSitemap:'https://btmedya.com.tr/news-sitemap.xml',
+      apiAutomation:'github-actions-secret-required',
+      note:'Teknik Google uyumluluğu canlı uçlarla doğrulanır; kesin indeksleme ve URL Inspection sonucu Search Console yetkisi gerektirir.'
+    },
+    admin:{configured:!!(env.ADMIN_PASSWORD_SECRET || env.ADMIN_PASSWORD) && !!(env.ADMIN_SESSION_SECRET_SECRET || env.ADMIN_SESSION_SECRET),mediaSigning:!!env.MEDIA_SIGNING_SECRET},
+    readiness:{
+      ai:{gemini:!!env.GEMINI_API_KEY,geminiModel:env.GEMINI_MODEL_ID||'gemini-3.8-flash',workersAi:!!env.AI,openai:!!env.OPENAI_API_KEY},
+      metricool:{userToken:!!env.METRICOOL_USER_TOKEN,userId:!!env.METRICOOL_USER_ID,brandId:!!env.METRICOOL_BRAND_ID},
+      note:'Secret değerleri hiçbir zaman API yanıtında gösterilmez; yalnızca yapılandırma varlığı raporlanır.'
+    },
     automation,
     social:socialProviderStatus(env),
     socialLinks:[
-      {key:'instagram',label:'Instagram @btmedyajans',url:'https://www.instagram.com/btmedyajans/',note:'Görsel profil ve Reels kanalı'},
+      {key:'instagram',label:'Instagram @busetuncayy10',url:'https://www.instagram.com/busetuncayy10/',note:'Metricool marka hesabı / kurucu profil bağlantısı'},
+      {key:'instagram-brand',label:'BTMEDYA Instagram @btmedyajans',url:'https://www.instagram.com/btmedyajans/',note:'BTMEDYA marka profili'},
       {key:'tiktok',label:'TikTok @btmedya1010',url:'https://www.tiktok.com/@btmedya1010',note:'Kısa video kanalı; yayın API’si ayrıca yetkilendirilmeli'},
       {key:'youtube',label:'YouTube @BTmedyaAjans',url:'https://www.youtube.com/@BTmedyaAjans',note:'Video arşivi ve Shorts hedefi'},
-      {key:'facebook',label:'Facebook Page',url:null,note:'Sayfa URL’si doğrulanacak; yayın için META_PAGE_ID gerekir'},
+      {key:'facebook',label:'Facebook Page · BTmedya',url:'https://www.facebook.com/profile.php?id=100080226545931',note:'Metricool Brand 6858384 içinde doğrulanmış Facebook Sayfası; Page ID 107923075188798'},
       {key:'whatsapp',label:'WhatsApp teklif hattı',url:'https://wa.me/905416401029',note:'İletişim ve proje talebi'}
     ],
     integrations:{
@@ -581,10 +1224,12 @@ async function controlCenterApi(request, env, url){
       !env.ADMIN_PASSWORD_SECRET?'Cloudflare Worker secret: ADMIN_PASSWORD_SECRET ekle':null,
       !env.ADMIN_SESSION_SECRET_SECRET?'Cloudflare Worker secret: ADMIN_SESSION_SECRET_SECRET ekle':null,
       !env.MEDIA_SIGNING_SECRET?'Cloudflare Worker secret: MEDIA_SIGNING_SECRET ekle':null,
-      /* Once burada dort ayri gelistirici hesabi (Meta, TikTok, Google)
-         isteniyordu. Metricool hepsini tek anahtarla kapsiyor ve TikTok
-         yayinlari zaten oradan calisti; oncelik o. */
-      !env.METRICOOL_USER_TOKEN?'Metricool: Cloudflare Worker secret METRICOOL_USER_TOKEN ekle (Metricool > Hesap > API). Tek anahtar Instagram, Facebook, TikTok ve YouTube paylaşımını açar.':null,
+      !env.GEMINI_API_KEY?'Sabah Masası: Gemini API anahtarı eksik; Cloudflare Workers AI yedeği kullanılacak.':null,
+      !env.METRICOOL_USER_TOKEN?'Metricool: Worker secret METRICOOL_USER_TOKEN eksik.':null,
+      metricool.igBagli===false?'Metricool: Instagram bağlantısı doğrulanmamış.':null,
+      metricool.fbBagli===false?'Metricool: Facebook bağlantısı doğrulanmamış.':null,
+      metricool.youtubeBagli===false?'Metricool: YouTube bağlantısı doğrulanmamış.':null,
+      metricool.tiktokBagli===false?'Metricool: TikTok bağlantısı doğrulanmamış.':null,
       metricool.hatali?`Metricool: ${metricool.hatali} gönderi teslim edilemedi — ${metricool.sonHata||'ayrıntı için Sosyal İçerik'}`:null
     ].filter(Boolean)
   });
@@ -602,7 +1247,19 @@ function surumBilgisi(env){
 async function contactApi(request, env, url, ctx){
   if(url.pathname==='/api/contact' && request.method==='POST'){
     if(!env.DB) return json({ok:false,error:'Veritabanı yapılandırılmadı'},503);
-    const b=await request.json().catch(()=>({}));
+    const contentLength=Number(request.headers.get('content-length')||0);
+    if(contentLength>20000) return json({ok:false,error:'İstek çok büyük'},413);
+    const contentType=(request.headers.get('content-type')||'').toLowerCase();
+    let b={};
+    if(contentType.includes('application/json')){
+      b=await request.json().catch(()=>({}));
+    }else if(contentType.includes('application/x-www-form-urlencoded') || contentType.includes('multipart/form-data')){
+      const form=await request.formData().catch(()=>null);
+      if(form){
+        b=Object.fromEntries(form.entries());
+        b.consent=b.consent===true || b.consent==='true' || b.consent==='on';
+      }
+    }
     if(!b.name||!b.email||!b.message) return json({ok:false,error:'Ad, e-posta ve mesaj zorunludur'},400);
     if(b.consent!==true) return json({ok:false,error:'Gizlilik ve KVKK onayı zorunludur'},400);
     if(String(b.message).length>5000) return json({ok:false,error:'Mesaj çok uzun'},400);
@@ -629,18 +1286,18 @@ async function contactApi(request, env, url, ctx){
     return json({ok:true,message:'Mesajınız alındı, teşekkürler!'});
   }
   if(url.pathname==='/api/admin/contact' && request.method==='GET'){
-    if(!(await validSession(request, env.ADMIN_SESSION_SECRET_SECRET))) return json({ok:false,error:'Yetkisiz'},401);
+    if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
     const rows=await env.DB.prepare('SELECT * FROM contact_messages ORDER BY created_at DESC LIMIT 200').all();
     return json({ok:true,items:rows.results});
   }
   const contactById=url.pathname.match(/^\/api\/admin\/contact\/(\d+)$/);
   if(contactById && request.method==='PATCH'){
-    if(!(await validSession(request, env.ADMIN_SESSION_SECRET_SECRET))) return json({ok:false,error:'Yetkisiz'},401);
+    if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
     await env.DB.prepare('UPDATE contact_messages SET read=1 WHERE id=?').bind(Number(contactById[1])).run();
     return json({ok:true});
   }
   if(contactById && request.method==='DELETE'){
-    if(!(await validSession(request, env.ADMIN_SESSION_SECRET_SECRET))) return json({ok:false,error:'Yetkisiz'},401);
+    if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
     await env.DB.prepare('DELETE FROM contact_messages WHERE id=?').bind(Number(contactById[1])).run();
     return json({ok:true});
   }
@@ -650,22 +1307,77 @@ async function contactApi(request, env, url, ctx){
 /* ---------- Sosyal İçerik Akışı API ---------- */
 const SOCIAL_STATUS = new Set(['fikir','hazirlaniyor','onayda','planlandi','yayinlandi']);
 const SOCIAL_FORMAT = new Set(['9:16','4:5','1:1','16:9']);
+const SOCIAL_PLATFORM_NETWORK = Object.freeze({
+  instagram:'instagram','instagram-post':'instagram','instagram-reel':'instagram','instagram-story':'instagram',
+  facebook:'facebook','facebook-post':'facebook','facebook-reel':'facebook','facebook-story':'facebook',
+  tiktok:'tiktok',
+  youtube:'youtube','youtube-short':'youtube'
+});
+function normalizeSocialPlatforms(input){
+  const raw=Array.isArray(input) ? input : typeof input==='string' ? input.split(',') : [];
+  return [...new Set(raw.map(x=>String(x||'').trim().toLowerCase()).filter(Boolean))].slice(0,20);
+}
+function socialPlatformCheck(env,platforms){
+  const connected=metricoolConnectedNetworks(env);
+  const unknown=platforms.filter(p=>!SOCIAL_PLATFORM_NETWORK[p]);
+  const disconnected=platforms.map(p=>SOCIAL_PLATFORM_NETWORK[p]).filter(Boolean).filter((n,i,a)=>a.indexOf(n)===i&&!connected.has(n));
+  return {ok:!unknown.length&&!disconnected.length,unknown,disconnected,connected};
+}
 
 async function socialApi(request, env, url, ctx){
   if(!url.pathname.startsWith('/api/admin/social')) return null;
-  if(!(await validSession(request, env.ADMIN_SESSION_SECRET_SECRET))) return json({ok:false,error:'Yetkisiz'},401);
+  if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
   if(!env.DB) return json({ok:false,error:'D1 not configured'},503);
 
   if(url.pathname==='/api/admin/social/providers' && request.method==='GET'){
     return json({ok:true,providers:socialProviderStatus(env)});
   }
 
+  if(url.pathname==='/api/admin/social/queue-summary' && request.method==='GET'){
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS metricool_gonderim (
+      post_id TEXT PRIMARY KEY,
+      metricool_id TEXT NOT NULL DEFAULT '',
+      durum TEXT NOT NULL DEFAULT '',
+      hata TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      retryable INTEGER NOT NULL DEFAULT 1
+    )`).run().catch(()=>{});
+    const now=new Date().toISOString();
+    const counts=await env.DB.prepare(`SELECT
+      SUM(CASE WHEN status='fikir' THEN 1 ELSE 0 END) AS fikir,
+      SUM(CASE WHEN status='hazirlaniyor' THEN 1 ELSE 0 END) AS hazirlaniyor,
+      SUM(CASE WHEN status='onayda' THEN 1 ELSE 0 END) AS onayda,
+      SUM(CASE WHEN status='planlandi' THEN 1 ELSE 0 END) AS planlandi,
+      SUM(CASE WHEN status='yayinlandi' THEN 1 ELSE 0 END) AS yayinlandi,
+      SUM(CASE WHEN status='planlandi' AND (scheduled_at IS NULL OR scheduled_at<=?) THEN 1 ELSE 0 END) AS geciken
+      FROM social_posts`).bind(now).first().catch(()=>({}));
+    const teslim=await teslimDurumlari(env);
+    const teslimValues=Object.values(teslim||{});
+    const failures=teslimValues.filter(x=>x.durum==='hata').sort((a,b)=>String(b.updated_at).localeCompare(String(a.updated_at)));
+    const upcoming=(await env.DB.prepare(`SELECT id,title,status,platforms,format,media_key,scheduled_at
+      FROM social_posts WHERE status='planlandi' AND scheduled_at>? ORDER BY scheduled_at ASC LIMIT 8`).bind(now).all().catch(()=>({results:[]}))).results||[];
+    const parsedUpcoming=upcoming.map(x=>({...x,platforms:JSON.parse(x.platforms||'[]'),teslim:teslim[x.id]||null}));
+    return json({
+      ok:true,generated_at:now,counts:{
+        fikir:Number(counts?.fikir||0),hazirlaniyor:Number(counts?.hazirlaniyor||0),onayda:Number(counts?.onayda||0),
+        planlandi:Number(counts?.planlandi||0),yayinlandi:Number(counts?.yayinlandi||0),geciken:Number(counts?.geciken||0)
+      },
+      delivery:{failed:failures.length,lastFailure:failures[0]||null},
+      upcoming:parsedUpcoming,
+      providers:socialProviderStatus(env),
+      settings:await ayarlariOku(env)
+    });
+  }
+
   if(url.pathname==='/api/admin/social/settings'){
-    if(request.method==='GET') return json({ok:true,ayarlar:await ayarlariOku(env),metricool:Boolean(env.METRICOOL_USER_TOKEN),providers:socialProviderStatus(env)});
+    // Örnek gönderi metni sunucuda, gönderiye giden aynı altyazi() ile üretilir.
+    const ornek=a=>altyazi({slug:'ornek-haber',title:'Örnek haber başlığı',excerpt:'Haberin spotu burada görünür.',category:'Balıkesir'},'',new Date(),a.sablon,true);
+    if(request.method==='GET'){ const a=await ayarlariOku(env); return json({ok:true,ayarlar:a,ornek:ornek(a),metricool:Boolean(env.METRICOOL_USER_TOKEN),providers:socialProviderStatus(env)}); }
     if(request.method==='PUT'){
       const b=await request.json().catch(()=>null);
       if(!b || typeof b!=='object') return json({ok:false,error:'Geçersiz JSON'},400);
-      try{ return json({ok:true,ayarlar:await ayarlariYaz(env,b)}); }
+      try{ const a=await ayarlariYaz(env,b); return json({ok:true,ayarlar:a,ornek:ornek(a),providers:socialProviderStatus(env)}); }
       catch(e){ return json({ok:false,error:String(e?.message||e)},503); }
     }
     return json({ok:false,error:'Method not allowed'},405,{'allow':'GET,PUT'});
@@ -697,26 +1409,41 @@ async function socialApi(request, env, url, ctx){
     let scheduledAt=b.scheduled_at ? String(b.scheduled_at).slice(0,64) : null;
     // "Planlandı" saat girilmeden secilirse bir sonraki bos yuvaya yerlesir.
     if(status==='planlandi' && !scheduledAt) scheduledAt=await sonrakiYuva(env,await ayarlariOku(env));
-    let platforms=b.platforms;
-    if(typeof platforms==='string') {
-      try { platforms=JSON.parse(platforms); } catch { platforms=platforms.split(',').map(x=>x.trim()).filter(Boolean); }
-    }
-    if(!Array.isArray(platforms)) platforms=[];
-    platforms=platforms.map(x=>String(x).trim()).filter(Boolean).slice(0,20);
+    const platforms=normalizeSocialPlatforms(b.platforms);
+    const platformCheck=socialPlatformCheck(env,platforms);
+    if(platformCheck.unknown.length) return json({ok:false,error:'Desteklenmeyen sosyal platformu',platforms:platformCheck.unknown},400);
+    if(status==='planlandi' && platformCheck.disconnected.length) return json({ok:false,error:'Metricool bağlantısı doğrulanmamış ağ: '+platformCheck.disconnected.join(', '),disconnected:platformCheck.disconnected},409);
+    if(status==='planlandi' && !platforms.length) return json({ok:false,error:'Planlanan gönderi için en az bir sosyal platform seçilmelidir'},400);
+
     const now=new Date().toISOString();
     const id=String(b.id||'').trim() || crypto.randomUUID();
     const exists=b.id ? await env.DB.prepare('SELECT id FROM social_posts WHERE id=?').bind(id).first() : null;
+    const accountScope=String(b.account_scope||'company');
+    const brandId=String(b.metricool_brand_id||env.METRICOOL_BRAND_ID||'');
+    let rezerv=null;
+    if(!exists){
+      rezerv=await sosyalTekillemeAyir(env,{post_id:id,source_slug:sourceSlug,title,body,format,platforms,account_scope:accountScope,metricool_brand_id:brandId});
+      if(!rezerv.allowed) return json({ok:false,error:'Aynı sosyal içerik zaten kuyrukta veya daha önce kaydedilmiş.',duplicate_of:rezerv.existing_post_id||null},409);
+    }
 
-    if(exists){
-      await env.DB.prepare('UPDATE social_posts SET title=?,body=?,platforms=?,format=?,media_key=?,source_slug=?,status=?,scheduled_at=?,updated_at=? WHERE id=?')
-        .bind(title,body,JSON.stringify(platforms),format,mediaKey,sourceSlug,status,scheduledAt,now,id).run();
-    }else{
-      await env.DB.prepare('INSERT INTO social_posts(id,title,body,platforms,format,media_key,source_slug,status,scheduled_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(id,title,body,JSON.stringify(platforms),format,mediaKey,sourceSlug,status,scheduledAt,now,now).run();
+    try{
+      if(exists){
+        await env.DB.prepare('UPDATE social_posts SET title=?,body=?,platforms=?,format=?,media_key=?,source_slug=?,status=?,scheduled_at=?,updated_at=? WHERE id=?')
+          .bind(title,body,JSON.stringify(platforms),format,mediaKey,sourceSlug,status,scheduledAt,now,id).run();
+      }else{
+        await env.DB.prepare('INSERT INTO social_posts(id,title,body,platforms,format,media_key,source_slug,status,scheduled_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+          .bind(id,title,body,JSON.stringify(platforms),format,mediaKey,sourceSlug,status,scheduledAt,now,now).run();
+        await env.DB.prepare('UPDATE social_posts SET account_scope=?,metricool_brand_id=?,account_label=? WHERE id=?')
+          .bind(accountScope,brandId,String(b.account_label||'BTMEDYA Şirket').slice(0,120),id).run();
+        await sosyalTekillemeBagla(env,rezerv.fingerprint,id,sourceSlug);
+      }
+    }catch(e){
+      if(rezerv?.fingerprint) await sosyalTekillemeBirak(env,rezerv.fingerprint);
+      throw e;
     }
     const disId=String(b.metricool_id||'').trim();
     if(disId) await disTeslimKaydet(env,id,disId);
-    if(status==='planlandi' && !disId && ctx?.waitUntil){
+    if(status==='planlandi' && !disId && ctx?.waitUntil && String(env.BTMEDYA_SOCIAL_PUBLISHER||"direct").toLowerCase()!=="direct"){
       ctx.waitUntil(
         processMetricoolQueue(env,10)
           .then(x=>console.log('[btmedya] immediate Metricool handoff',JSON.stringify(x)))
@@ -726,12 +1453,44 @@ async function socialApi(request, env, url, ctx){
     return json({ok:true,id,status,scheduled_at:scheduledAt});
   }
 
-  const byId=url.pathname.match(/^\/api\/admin\/social\/([^/]+)$/);
+  const retryMatch=url.pathname.match(/^\/api\/admin\/social\/([^/]+)\/retry$/);
+  if(retryMatch && request.method==='POST'){
+    const id=decodeURIComponent(retryMatch[1]);
+    const row=await env.DB.prepare('SELECT id,title,platforms,media_key,status,scheduled_at FROM social_posts WHERE id=?').bind(id).first().catch(()=>null);
+    if(!row) return json({ok:false,error:'Bulunamadı'},404);
+    const teslim=await env.DB.prepare('SELECT durum,attempts,retryable,hata FROM metricool_gonderim WHERE post_id=?').bind(id).first().catch(()=>null);
+    if(!teslim || teslim.durum!=='hata') return json({ok:false,error:'Yalnızca Metricool teslim hatası olan içerikler yeniden denenebilir'},409);
+    const platforms=normalizeSocialPlatforms(JSON.parse(row.platforms||'[]'));
+    const platformCheck=socialPlatformCheck(env,platforms);
+    if(platformCheck.unknown.length) return json({ok:false,error:'Desteklenmeyen sosyal platformu',platforms:platformCheck.unknown},400);
+    if(platformCheck.disconnected.length) return json({ok:false,error:'Metricool bağlantısı doğrulanmamış ağ: '+platformCheck.disconnected.join(', '),disconnected:platformCheck.disconnected},409);
+    if(!platforms.length) return json({ok:false,error:'En az bir sosyal platform seçilmelidir'},400);
+    if(!row.media_key && platforms.some(p=>SOCIAL_PLATFORM_NETWORK[p] && ['instagram','tiktok','youtube'].includes(SOCIAL_PLATFORM_NETWORK[p])))
+      return json({ok:false,error:'Seçilen platformlar için görsel/video gerekli; medya anahtarı eksik'},400);
+    const now=new Date().toISOString();
+    let scheduledAt=String(row.scheduled_at||'');
+    if(!scheduledAt || new Date(scheduledAt).getTime()<=Date.now()+15000) scheduledAt=await sonrakiYuva(env,await ayarlariOku(env));
+    await env.DB.prepare('UPDATE social_posts SET status=?,scheduled_at=?,updated_at=? WHERE id=?').bind('planlandi',scheduledAt,now,id).run();
+    await env.DB.prepare('DELETE FROM metricool_gonderim WHERE post_id=?').bind(id).run();
+    if(ctx?.waitUntil && String(env.BTMEDYA_SOCIAL_PUBLISHER||"direct").toLowerCase()!=="direct"){
+      ctx.waitUntil(processMetricoolQueue(env,1)
+        .then(x=>console.log('[btmedya] manual Metricool retry',JSON.stringify(x)))
+        .catch(e=>console.error('[btmedya] manual Metricool retry:',e?.message||e)));
+    }
+    return json({ok:true,id,scheduled_at:scheduledAt,retry:true});
+  }
+
   if(byId && request.method==='PATCH'){
     const id=decodeURIComponent(byId[1]);
     const b=await request.json().catch(()=>({}));
     const status=String(b.status||'');
     if(!SOCIAL_STATUS.has(status)) return json({ok:false,error:'Geçersiz durum'},400);
+    const hedef=await env.DB.prepare('SELECT platforms,media_key FROM social_posts WHERE id=?').bind(decodeURIComponent(byId[1])).first().catch(()=>null);
+    if(!hedef) return json({ok:false,error:'Bulunamadı'},404);
+    const hedefPlatformlari=normalizeSocialPlatforms(hedef.platforms?JSON.parse(hedef.platforms||'[]'):[]);
+    const platformCheck=socialPlatformCheck(env,hedefPlatformlari);
+    if(status==='planlandi' && platformCheck.disconnected.length) return json({ok:false,error:'Metricool bağlantısı doğrulanmamış ağ: '+platformCheck.disconnected.join(', '),disconnected:platformCheck.disconnected},409);
+    if(status==='planlandi' && !hedefPlatformlari.length) return json({ok:false,error:'Planlanan gönderi için en az bir sosyal platform seçilmelidir'},400);
     const now=new Date().toISOString();
     let r;
     const mevcut=status==='planlandi' ? await env.DB.prepare('SELECT scheduled_at FROM social_posts WHERE id=?').bind(id).first() : null;
@@ -743,17 +1502,22 @@ async function socialApi(request, env, url, ctx){
     }else{
       r=await env.DB.prepare('UPDATE social_posts SET status=?,updated_at=? WHERE id=?').bind(status,now,id).run();
     }
-    if(status==='planlandi' && ctx?.waitUntil && (r.meta?.changes||0)>0){
-      ctx.waitUntil(
-        processMetricoolQueue(env,10)
-          .then(x=>console.log('[btmedya] immediate Metricool handoff',JSON.stringify(x)))
-          .catch(e=>console.error('[btmedya] immediate Metricool handoff:',e?.message||e))
-      );
+    if(status==='planlandi' && (r.meta?.changes||0)>0){
+      const teslim=await env.DB.prepare('SELECT durum FROM metricool_gonderim WHERE post_id=?').bind(id).first().catch(()=>null);
+      if(teslim?.durum==='hata') await env.DB.prepare('DELETE FROM metricool_gonderim WHERE post_id=?').bind(id).run().catch(()=>{});
+      if(ctx?.waitUntil && String(env.BTMEDYA_SOCIAL_PUBLISHER||"direct").toLowerCase()!=="direct"){
+        ctx.waitUntil(
+          processMetricoolQueue(env,10)
+            .then(x=>console.log('[btmedya] immediate Metricool handoff',JSON.stringify(x)))
+            .catch(e=>console.error('[btmedya] immediate Metricool handoff:',e?.message||e))
+        );
+      }
     }
     return json({ok:true,changed:(r.meta?.changes||0)>0});
   }
   if(byId && request.method==='DELETE'){
     const id=decodeURIComponent(byId[1]);
+    await sosyalTekillemeSil(env,id).catch(()=>{});
     const r=await env.DB.prepare('DELETE FROM social_posts WHERE id=?').bind(id).run();
     if(!(r.meta?.changes)) return json({ok:false,error:'Bulunamadı'},404);
     return json({ok:true});
@@ -768,12 +1532,13 @@ async function mediaApi(request, env){
   const u=new URL(request.url); const path=u.pathname;
   if(request.method==='OPTIONS') return new Response(null,{status:204,headers:{'access-control-allow-origin':'*','access-control-allow-methods':'GET,POST,PATCH,DELETE,PUT,OPTIONS','access-control-allow-headers':'Content-Type, Authorization'}});
 
-  const sess=env.ADMIN_SESSION_SECRET_SECRET;
+  const sess=oturumAnahtari(env);
   const mediaSec=env.MEDIA_SIGNING_SECRET;
 
   if(path==='/api/login' && request.method==='POST'){
     const ip=request.headers.get('CF-Connecting-IP')||'unknown';
     const rate=await checkRateLimit(env,ip);
+    if(rate.unavailable) return json({error:'Giriş güvenlik denetimi geçici olarak kullanılamıyor. Lütfen daha sonra tekrar deneyin.'},503,{'Retry-After':'60'});
     if(!rate.allowed) return json({error:'Çok fazla başarısız deneme. 15 dakika bekleyin.'},429,{'Retry-After':String(RATE_LIMIT_WINDOW_S)});
     const body=await request.json().catch(()=>({}));
     /* Kullanici adi buyuk/kucuk harfe duyarsiz. Telefonda "btmedya" yazilinca
@@ -784,7 +1549,11 @@ async function mediaApi(request, env){
     const buyut=s=>String(s||'').trim().toLocaleUpperCase('tr-TR');
     const username=buyut(body.username);
     const expectedUsername=buyut(env.ADMIN_USERNAME||'BTMEDYA');
-    const usernameOk=username===expectedUsername;
+    /* 6 Ekim: ADMIN_USERNAME e-posta adresine cevrildi ama giris formu
+       "BTMEDYA" adiyla dolu geliyor; dogru sifre bile "hatali" diye
+       reddediliyordu. Marka adi her zaman gecerli bir kullanici adidir:
+       ad sir degil (yukaridaki not), guvenligi sifre ve deneme siniri tasir. */
+    const usernameOk=username===expectedUsername || username===buyut('BTMEDYA');
     const primaryPassword=env.ADMIN_PASSWORD_SECRET || env.ADMIN_PASSWORD;
     const primaryOk=!!primaryPassword && body.password===primaryPassword;
     const recoveryOk=recoveryPasswordValid(body.password,env.ADMIN_RECOVERY_SECRET);
@@ -792,14 +1561,19 @@ async function mediaApi(request, env){
       return json({error:'Geçersiz kimlik bilgisi',remaining:rate.remaining},401);
     await clearRateLimit(env,ip);
     const token=await sessionToken(sess);
-    return json({ok:true},200,{'set-cookie':`bt_admin=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=604800`});
+    return oturumYaniti(token);
   }
-  if(path==='/api/logout') return new Response(null,{status:204,headers:{'set-cookie':'bt_admin=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict'}});
+  if(path==='/api/logout'){
+    const h=new Headers({'cache-control':'no-store','clear-site-data':'"cookies", "storage"'});
+    h.append('set-cookie','bt_admin=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Priority=High');
+    h.append('set-cookie',YONETICI_BAYRAGI+'; Max-Age=0');
+    return new Response(null,{status:204,headers:h});
+  }
 
   if(path==='/api/refresh' && request.method==='POST'){
     if(!await validSession(request,sess)) return json({ok:false,error:'Geçersiz veya süresi dolmuş oturum'},401);
     const token=await sessionToken(sess);
-    return json({ok:true},200,{'set-cookie':`bt_admin=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=604800`});
+    return oturumYaniti(token);
   }
 
 
@@ -814,48 +1588,85 @@ async function mediaApi(request, env){
   if(path==='/api/public/media' && request.method==='GET') {
     const cors={'access-control-allow-origin':'*','access-control-allow-methods':'GET,OPTIONS','access-control-allow-headers':'Content-Type, Authorization'};
     const q=(u.searchParams.get('q')||'').toLowerCase(); const cat=u.searchParams.get('category')||'';
+    // Public vitrines request a small window (the homepage asks for 40). The
+    // old handler accepted `limit` but ignored it, returning the whole R2
+    // catalog and making mobile archive hydration unnecessarily expensive.
+    const requestedLimit=Number.parseInt(u.searchParams.get('limit')||'60',10);
+    const limit=Number.isFinite(requestedLimit)?Math.min(200,Math.max(1,requestedLimit)):60;
     const staticItems=(await medyaListesi(env,u.origin))
       .filter(x=>!cat || x.category===cat)
       .filter(x=>!q || x.path.toLowerCase().includes(q))
       .map((x,i)=>({id:x.id,key:'static/'+x.path,original_name:x.path.split('/').pop(),mime:/\.(mp4|webm)$/i.test(x.path)?'video/'+(x.path.endsWith('.webm')?'webm':'mp4'):'image/webp',size:0,category:x.category,tags:['BTMEDYA',x.gercek?'gercek':'ai-uretimi','arsiv'],title:x.baslik||x.path.split('/').pop().replace(/\.[^.]+$/,'').replace(/[-_]+/g,' '),description:x.gercek?'BTMEDYA gerçek çekim arşiv medyası':'BTMEDYA AI üretimi arşiv medyası',alt_text:x.gercek?'BTMEDYA gerçek çekim arşiv medyası':'BTMEDYA AI üretimi arşiv medyası',slot:x.category==='hero'?'hero':x.category==='video'?'medya':x.category==='portfoy'?'portfoy':'haber',sort_order:i,created_at:null,updated_at:null,url:'/assets/'+x.path,source:'github-static',ai_generated:!x.gercek,vitrin:x.vitrin!==false,sira:x.sira,poster:x.poster?'/assets/'+x.poster:null}));
     let r2Items=[];
+    let d1MediaError=null;
     if(env.DB && env.MEDIA && mediaSec){
-      let sql='SELECT id,key,original_name,mime,size,category,tags,title,description,alt_text,slot,sort_order,created_at,updated_at FROM media WHERE published=1'; const args=[];
-      if(q){sql+=' AND (original_name LIKE ? OR title LIKE ? OR description LIKE ? OR tags LIKE ?)'; const x='%'+q+'%'; args.push(x,x,x,x);}
-      if(cat){sql+=' AND category=?'; args.push(cat);} sql+=' ORDER BY created_at DESC LIMIT 200';
-      const r=await env.DB.prepare(sql).bind(...args).all();
-      r2Items=await Promise.all((r.results||[]).map(async x=>({...x,tags:JSON.parse(x.tags||'[]'),url:await signedMediaUrl(request,x.key,mediaSec,Number(env.MEDIA_PUBLIC_TTL||3600)),source:'r2',ai_generated:!!x.ai_generated})));
+      try{
+        let sql='SELECT id,key,original_name,mime,size,category,tags,title,description,alt_text,slot,sort_order,created_at,updated_at FROM media WHERE published=1'; const args=[];
+        if(q){sql+=' AND (original_name LIKE ? OR title LIKE ? OR description LIKE ? OR tags LIKE ?)'; const x='%'+q+'%'; args.push(x,x,x,x);}
+        if(cat){sql+=' AND category=?'; args.push(cat);} sql+=' ORDER BY created_at DESC LIMIT 200';
+        const r=await env.DB.prepare(sql).bind(...args).all();
+        r2Items=await Promise.all((r.results||[]).map(async x=>({...x,tags:JSON.parse(x.tags||'[]'),url:await signedMediaUrl(request,x.key,mediaSec,Number(env.MEDIA_PUBLIC_TTL||3600)),source:'r2',ai_generated:!!x.ai_generated})));
+      }catch(e){
+        d1MediaError=String(e?.message||e);
+        console.error('[public-media] D1 metadata okunamadı; R2/static katmanı kullanılacak:',d1MediaError);
+      }
     }
     // D1 metadata eksik olsa bile gerçek production R2 nesnelerini görünür tut.
     // Bu katman salt-okurdur; R2'ye yazmaz, taşımaz veya silmez.
     if(mediaSec && env.MEDIA){
-      const direct=await listR2Media(env.MEDIA,'r2-direct',{q,cat});
-      const known=new Set(r2Items.map(x=>x.key));
-      for(const x of direct){
-        if(known.has(x.key)) continue;
-        x.url=await signedMediaUrl(request,x.key,mediaSec,Number(env.MEDIA_PUBLIC_TTL||3600));
-        r2Items.push(x);
+      try{
+        const direct=await listR2Media(env.MEDIA,'r2-direct',{q,cat});
+        const known=new Set(r2Items.map(x=>x.key));
+        for(const x of direct){
+          if(known.has(x.key)) continue;
+          x.url=await signedMediaUrl(request,x.key,mediaSec,Number(env.MEDIA_PUBLIC_TTL||3600));
+          r2Items.push(x);
+        }
+      }catch(e){
+        console.error('[public-media] R2 direct liste okunamadı:',e?.message||e);
       }
     }
-    // Eski R2 yalnızca ikinci salt-okur fallback'tir.
-    if(mediaSec && env.LEGACY_MEDIA){
-      const legacy=await listLegacyMedia(env,{q,cat});
-      const known=new Set(r2Items.map(x=>x.key));
-      for(const x of legacy){
-        if(known.has(x.key)) continue;
-        x.url=await signedMediaUrl(request,x.key,mediaSec,Number(env.MEDIA_PUBLIC_TTL||3600));
-        r2Items.push(x);
-      }
-    }
-    const seen=new Set(r2Items.map(x=>x.url));
-    const items=[...r2Items,...staticItems.filter(x=>!seen.has(x.url))];
-    return json({brand:'BTMedya',generated_at:new Date().toISOString(),source:r2Items.length?'r2+legacy-r2+github-static':'github-static',items},200,cors);
+    // Curated GitHub-static media metadata (vitrin order, editorial title,
+    // video poster, visibility) must not be truncated behind a large R2 list.
+    // The previous R2-first concatenation could fill all 200 slots before any
+    // static item was appended, silently dropping sira/poster from the API.
+    const staticKeys=new Set(staticItems.map(x=>{
+      const key=String(x.key||'');
+      return key.startsWith('static/')?key.slice(7):key;
+    }));
+    const staticUrls=new Set(staticItems.map(x=>x.url));
+    const uniqueR2=r2Items.filter(x=>
+      !staticKeys.has(String(x.key||'')) && !staticUrls.has(x.url)
+    );
+    // Keep the small, hand-curated portfolio/video entries ahead of the
+    // much larger article-cover catalog. Otherwise limit=200 truncates all
+    // eight ordered portfolio items and both video posters behind news covers.
+    const isCuratedStatic=x=>(x.sira!==undefined && x.sira!==null && String(x.sira).trim()!=='') || Boolean(x.poster);
+    const curatedStatic=staticItems.filter(isCuratedStatic).sort((a,b)=>{
+      const an=Number(a.sira), bn=Number(b.sira);
+      const ah=Number.isFinite(an), bh=Number.isFinite(bn);
+      if(ah && bh) return an-bn;
+      if(ah) return -1;
+      if(bh) return 1;
+      return String(a.title||'').localeCompare(String(b.title||''),'tr');
+    });
+    const regularStatic=staticItems.filter(x=>!isCuratedStatic(x));
+    const items=[...curatedStatic,...regularStatic,...uniqueR2].slice(0,limit);
+    return json({
+      brand:'BTMedya',
+      generated_at:new Date().toISOString(),
+      source:r2Items.length?'r2+github-static':'github-static',
+      items,
+      degraded:Boolean(d1MediaError),
+      ...(d1MediaError?{warning:'D1 medya metadata katmanı okunamadı; statik/R2 yayın katmanı kullanıldı.'}:{})
+    },200,{...cors,'cache-control':'public, max-age=30, stale-while-revalidate=120'});
   }
 
   const aiToken=env.AI_READ_TOKEN;
   const bearer=(request.headers.get('authorization')||'').replace(/^Bearer\s+/i,'');
-  const aiRead=(aiToken && bearer===aiToken);
-  const auth=aiRead || await validSession(request,env.ADMIN_SESSION_SECRET_SECRET);
+  const aiRead=!!(aiToken && bearer && constantTimeEqual(bearer,aiToken));
+  if(aiRead && request.method!=='GET') return json({error:'AI token salt okunur; yazma işlemleri için yönetici oturumu gerekir.'},403);
+  const auth=aiRead || await validSession(request,oturumAnahtari(env));
   if(!auth) return json({error:'Yetkisiz'},401);
 
   /* DEPO PLANI — her dosyanin teknik ozelligi, onerilen hedefler, secilen
@@ -880,7 +1691,7 @@ async function mediaApi(request, env){
                url:m.published?medyaAdresi(m.key):null};
       }else if(vars){
         kaynak='site';
-        dosya={id:null,ad:(vk&&vk.baslik)||vars.split('/').pop(),yapayZeka:!(vk&&vk.gercek),url:'/assets/'+vars};
+        dosya={id:null,ad:(vk&&vk.baslik)||vars.split('/').pop(),yapayZeka:!(vk&&vk.gercek),url:/^https?:\/\//.test(vars)?vars:'/assets/'+vars};
       }
       return {slug,bolum,tur,oran,onerilenOlcu:olcu,not,dolu:!!dosya,kaynak,dosya};
     });
@@ -908,7 +1719,7 @@ async function mediaApi(request, env){
     if(!tanim) return json({ok:false,error:'Böyle bir yuva yok'},404);
     const bosalt=env.DB.prepare("UPDATE media SET slot='' WHERE slot=?").bind(slug);
     if(request.method==='DELETE'){
-      await bosalt.run(); yuvaOnbellek.t=0;
+      await bosalt.run(); await invalidatePanelYuvaCache(env);
       return json({ok:true});
     }
     const body=await request.json().catch(()=>({}));
@@ -928,7 +1739,7 @@ async function mediaApi(request, env){
           .bind(crypto.randomUUID(),STATIK_ONEK+x.path,x.path.split('/').pop(),uzantiMime(x.path),
                 x.category||'arsiv',x.baslik||'',slug,x.gercek?0:1,now,now),
       ]);
-      yuvaOnbellek.t=0;
+      await invalidatePanelYuvaCache(env);
       return json({ok:true,kaynak:'statik'});
     }
     if(body.id){
@@ -936,7 +1747,7 @@ async function mediaApi(request, env){
       if(!row) return json({ok:false,error:'Dosya kasada bulunamadı.'},404);
       const hata=turUyar(String(row.mime||'').startsWith('video/')); if(hata) return hata;
       await env.DB.batch([bosalt, env.DB.prepare('UPDATE media SET slot=?,published=1,updated_at=? WHERE id=?').bind(slug,now,row.id)]);
-      yuvaOnbellek.t=0;
+      await invalidatePanelYuvaCache(env);
       return json({ok:true,kaynak:'kasa'});
     }
     return json({ok:false,error:'Bir dosya seçin.'},400);
@@ -1047,7 +1858,7 @@ async function mediaApi(request, env){
     const id=del[1]; const row=await env.DB.prepare('SELECT key FROM media WHERE id=?').bind(id).first(); if(!row)return json({error:'Bulunamadı'},404);
     // static/ kaydi yalnizca bir isaret; dosya depoda durur, R2'de silinecek bir sey yok.
     if(!String(row.key).startsWith(STATIK_ONEK)) await env.MEDIA.delete(row.key);
-    await env.DB.prepare('DELETE FROM media WHERE id=?').bind(id).run(); yuvaOnbellek.t=0; return json({ok:true});
+    await env.DB.prepare('DELETE FROM media WHERE id=?').bind(id).run(); await invalidatePanelYuvaCache(env); return json({ok:true});
   }
   const upd=path.match(/^\/api\/media\/([^/]+)$/);
   if(upd && request.method==='PATCH'){
@@ -1066,7 +1877,7 @@ async function mediaApi(request, env){
             String(pick('youtube_id',cur.youtube_id)||''),pick('ai_generated',cur.ai_generated)?1:0,
             now,id).run();
     // Yuva, yayin durumu ya da AI isareti degismis olabilir; anasayfa yeni hali gorsun.
-    yuvaOnbellek.t=0;
+    await invalidatePanelYuvaCache(env);
     return json({ok:true});
   }
   if(path==='/api/export' && request.method==='GET'){
@@ -1095,15 +1906,15 @@ async function mediaApi(request, env){
 /* 26 Eylul 2026: bes yuva (hizmet-haber, hizmet-belgesel, hizmet-tanitim,
    hizmet-dugun, siyah-oda) eski tasarimdan kalmisti; mevcut sitede yerleri
    yoktu. Panelde "Bu yere bagla" deyince hicbir sey degismiyordu. Kaldirildi.
-   Kalan her yuva anasayfada gercek bir yere baglidir (bkz. data-slot). */
+   Kalan her yuva anasayfada gercek bir yere baglidir (bkz. data-slot).
+   6 Ekim: anasayfa yalniz giris filmini oynatir; kaydirmali sahnelerin
+   kategori-haber / -medya / -prod yuvalari ayni nedenle kaldirildi. */
 const SITE_SLOTS=[
   // slug              bolum                       tur     oran    onerilen      notu
-  ['hero-video',      'Giriş filmi',              'video','16:9','1920x1080','Anasayfanın ilk sahnesi. En fazla 30 sn.'],
+  ['hero-video',      'Giriş filmi',              'video','16:9','1920x1080','Masaüstü ana sayfa açılışı. En fazla 30 sn.'],
   ['hero-poster',     'Giriş kapak karesi',       'image','16:9','1920x1080','Film inmeden önce görünen kare.'],
-  ['kategori-haber',  'Giriş filmi: Haber sahnesi','video','9:16','1080x1920','Kaydırınca 2. sahne. Saha görüntüsü.'],
-  ['kategori-medya',  'Giriş filmi: Medya sahnesi','video','9:16','1080x1920','Kaydırınca 3. sahne. Sosyal içerik üretiminden.'],
-  ['kategori-prod',   'Giriş filmi: Prodüksiyon sahnesi','video','9:16','1080x1920','Kaydırınca 4. sahne. Kamera, kurgu, set.'],
-  ['saha-buse',       'Sahada çalışırken kare',   'image','16:9','1600x900', '01 / HABER sekmesi. Mikrofonlu, iş başında.'],
+  ['hero-video-mobile','Mobil giriş filmi',       'video','9:16','720x1280','Mobil ana sayfa açılışı. En fazla 30 sn.'],
+  ['hero-poster-mobile','Mobil giriş kapak karesi','image','9:16','720x1280','Mobil film inmeden önce görünen kare.'],
   ['portre-buse',     'Buse Tuncay portresi',     'image','4:5', '1200x1500','Kuruluş hikâyesi bölümü. Gerçek fotoğraf.'],
   ['og-image',        'Sosyal paylaşım görseli',  'image','16:9','1200x630', 'Anasayfa WhatsApp, X ve Facebook paylaşım kapağı.'],
 ];
@@ -1114,14 +1925,12 @@ const SITE_SLOTS=[
    tools/gerileme-denetimi.mjs bunu denetler. Kaynak (gercek/AI) burada
    yazmaz, medya-listesi.json'daki gercek alanindan turer. */
 const SITE_SLOT_VARSAYILAN={
-  'hero-video':     'media/web/hero-story.mp4',
-  'hero-poster':    'media/web/hero-story-poster.jpg',
-  'kategori-haber': 'media/web/state-haber.mp4',
-  'kategori-medya': 'media/web/state-medya.mp4',
-  'kategori-prod':  'media/web/state-produksiyon.mp4',
-  'saha-buse':      'media/portfoy/buse-tuncay-saha-roportaj.webp',
+  'hero-video':     'https://cdn.jsdelivr.net/gh/BTmedyajans/Btmedya-db@f46098aa43e8fdc27970d1e4a9220312d0ae0814/tools/giris-kaynak/saha-gece.mp4',
+  'hero-poster':    'media/portfoy/buse-tuncay-saha-roportaj.webp',
+  'hero-video-mobile': 'media/web/btmedya-giris-v7-ses-dikey.mp4',
+  'hero-poster-mobile':'media/web/btmedya-giris-v7-ses-dikey-poster.jpg',
   'portre-buse':    'media/portfoy/buse-tuncay-portre-01.webp',
-  'og-image':       'media/web/hero-story-poster.jpg',
+  'og-image':       'paylasim/btmedya-og-v2.jpg',
 };
 
 /* Kasa kaydinin sitede nereden servis edildigi. static/ onekli kayitlar
@@ -1137,12 +1946,104 @@ function uzantiMime(yol){
     webp:'image/webp',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png'}[e]||'application/octet-stream';
 }
 
-/* Panelden atanmis yuvalar. Anasayfa her acilista soruyor; D1'e her
-   ziyaretci icin gitmemek icin isolate icinde 60 sn tutulur. Atama
-   yapilinca ayni isolate'te hemen sifirlanir. */
+/* Uretilmis kapak onceligi. Sabah Masasi yeni haberi kategori plakasiyla
+   yayinlar; haberin kendi kapagi (tools/haber-kapagi.py) sonradan uretilip
+   haber-kapak-kaynagi.json'a girer. D1'deki cover_url elle guncellenene kadar
+   site plakayi gosteriyordu (5 Ekim: 16 haber). Kayit yalniz bos ya da plaka
+   ise ve uretilmis kapak varsa degisir; panelden secilmis baska bir gorsel
+   (R2, otomasyon karesi) oldugu gibi kalir. Veri degismez, yalniz gosterim. */
+let kapakOnbellek={t:0,v:null};
+async function uretilmisKapaklar(env){
+  if(kapakOnbellek.v && Date.now()-kapakOnbellek.t<300000) return kapakOnbellek.v;
+  let v=new Map();
+  try{
+    const r=env.ASSETS && await env.ASSETS.fetch(new Request('https://btmedya.internal/data/haber-kapak-kaynagi.json'));
+    if(r && r.ok) v=new Map(Object.entries(await r.json()));
+  }catch{}
+  v.assetSlugs=new Set();
+  try{
+    const r=env.ASSETS && await env.ASSETS.fetch(new Request('https://btmedya.internal/data/medya-listesi.json'));
+    if(r && r.ok){
+      const items=await r.json();
+      v.assetExtensions=new Map();
+      for(const item of (Array.isArray(items)?items:[])){
+        const match=String(item.path||'').match(/^haber-kapak\/([a-z0-9-]+)\.(webp|svg|png|jpe?g|avif)$/i);
+        if(!match) continue;
+        const slug=match[1].toLowerCase(), ext=match[2].toLowerCase();
+        const once=v.assetExtensions.get(slug);
+        if(!once || ext==='webp') v.assetExtensions.set(slug,ext);
+        if(ext==='webp') v.assetSlugs.add(slug);
+      }
+    }
+  }catch{}
+  v.tekrarSlugs=new Set();
+  // Tekrarlanan kapaklar isolate belleğine ek olarak ortak KV'de tutulur.
+  // Yalnızca en yeni 500 yayın taranır; sonuç bir saat saklanır ve
+  // sayfa isteği başına GROUP BY yapılmaz.
+  const duplicateKey='news:cover-duplicates:v1';
+  let duplicateCache=null;
+  if(env.KV){
+    try{duplicateCache=await env.KV.get(duplicateKey,'json');}catch{}
+  }
+  if(Array.isArray(duplicateCache)){
+    v.tekrarSlugs=new Set(duplicateCache.filter(x=>typeof x==='string'&&x));
+  }else if(env.DB){
+    try{
+      const tekrar=await env.DB.prepare(
+        "WITH recent AS (SELECT slug,cover_url FROM news WHERE status='published' AND cover_url<>'' ORDER BY COALESCE(published_at,updated_at) DESC LIMIT 500), duplicates AS (SELECT cover_url FROM recent GROUP BY cover_url HAVING COUNT(*)>=2) SELECT recent.slug FROM recent JOIN duplicates USING(cover_url)"
+      ).all();
+      const slugs=(tekrar.results||[]).map(x=>x.slug).filter(Boolean);
+      v.tekrarSlugs=new Set(slugs);
+      if(env.KV) await env.KV.put(duplicateKey,JSON.stringify(slugs),{expirationTtl:3600}).catch(()=>{});
+    }catch(e){console.warn('[covers] duplicate scan unavailable:',e?.message||e);}
+  }
+  kapakOnbellek={t:Date.now(),v};
+  return v;
+}
+const PLAKA_KAPAK=/^\/assets\/(?:kategori-kapak|paylasim)\/[^/]+$/;
+function kapakSec(n,kapaklar){
+  const c=String(n.cover_url||'');
+  const cPath=c.replace(/^https?:\/\/btmedya\.com\.tr/i,'').split(/[?#]/)[0];
+  if(cPath==='/assets/paylasim/haberler.webp') return c;
+  const slug=String(n.slug||'').toLowerCase();
+  const kapakDosya=cPath.match(/^\/assets\/haber-kapak\/([a-z0-9-]+)\.(?:webp|svg|png|jpe?g|avif)$/i);
+  const dosyaSlug=kapakDosya?.[1].toLowerCase()||'';
+  const yil=String(n.published_at||n.original_date||'').slice(0,4);
+  const ayniHaberDosyasi=Boolean(kapakDosya && slug && (dosyaSlug===slug || dosyaSlug===slug+'-foto' || (yil && dosyaSlug===slug+'-'+yil)));
+  const baskaHabereAit=Boolean(kapakDosya && slug && !ayniHaberDosyasi);
+  const repeated=Boolean(kapaklar?.tekrarSlugs?.has(n.slug));
+  const placeholder=PLAKA_KAPAK.test(cPath);
+  const ext=kapaklar?.assetExtensions?.get(slug) || (kapaklar?.assetSlugs?.has(slug)?'webp':'');
+  const ownCover=slug && kapaklar?.has(slug) && ext
+    ? '/assets/haber-kapak/'+encodeURIComponent(slug)+'.'+ext
+    : '';
+  // Never reuse another story's, duplicated, or generic category/share cover.
+  // If no story-specific asset exists, render the neutral "cover pending" state.
+  if(!c || baskaHabereAit || repeated || placeholder) return ownCover || '';
+  return n.cover_url;
+}
+
+/* Panelden atanmis yuvalar ortak KV'de 10 dakika saklanir.
+   Yuva atama, medya silme ve medya guncelleme islemleri ortak cache'i
+   de siler; boylece her ziyaretci D1'e yeniden sorgu gondermez. */
 let yuvaOnbellek={t:0,v:null};
+const PANEL_YUVA_CACHE_KEY='media:slot-assignments:v1';
+async function invalidatePanelYuvaCache(env){
+  yuvaOnbellek.t=0;
+  if(env.KV) await env.KV.delete(PANEL_YUVA_CACHE_KEY).catch(()=>{});
+}
 async function panelYuvaAtamalari(env){
-  if(yuvaOnbellek.v && Date.now()-yuvaOnbellek.t<60000) return yuvaOnbellek.v;
+  if(yuvaOnbellek.v && Date.now()-yuvaOnbellek.t<600000) return yuvaOnbellek.v;
+  if(env.KV){
+    try{
+      const cached=await env.KV.get(PANEL_YUVA_CACHE_KEY,'json');
+      const age=Date.now()-Number(cached?.at||0);
+      if(cached?.data&&age>=0&&age<600000){
+        yuvaOnbellek={t:Date.now(),v:cached.data};
+        return cached.data;
+      }
+    }catch{}
+  }
   const gecerli=new Set(SITE_SLOTS.map(s=>s[0]));
   const v={};
   if(env.DB){
@@ -1152,6 +2053,7 @@ async function panelYuvaAtamalari(env){
     }
   }
   yuvaOnbellek={t:Date.now(),v};
+  if(env.KV) await env.KV.put(PANEL_YUVA_CACHE_KEY,JSON.stringify({at:Date.now(),data:v}),{expirationTtl:600}).catch(()=>{});
   return v;
 }
 
@@ -1237,13 +2139,14 @@ async function autoPrepareSocialDrafts(env, limit=3){
         ORDER BY COALESCE(n.published_at,n.updated_at) DESC LIMIT 20`
     ).all()).results||[];
     const take=Math.max(1,Math.min(3,Number(limit)||3));
+    const kapaklar=await uretilmisKapaklar(env);
     let made=0;
     for(const n of rows){
       if(made>=take) break;
       const exists=await env.DB.prepare("SELECT id FROM social_posts WHERE source_slug=? LIMIT 1").bind(String(n.slug)).first().catch(()=>null);
       if(exists){ result.skipped++; continue; }
       const kart=`/assets/sosyal-kart/${n.slug}.jpg`;
-      const cover=String(n.cover_url||'');
+      const cover=String(kapakSec(n,kapaklar)||'');
       // Sabah Masası kapakları: R2'deki lisanslı fotoğraf ya da kategori
       // grafiğinin 4:5 JPEG karşılığı (webp Instagram'da reddedilir).
       const katKapak=cover.match(/^\/assets\/kategori-kapak\/([a-z]+)\.webp$/);
@@ -1251,8 +2154,26 @@ async function autoPrepareSocialDrafts(env, limit=3){
         : cover.startsWith('/gorsel/otomasyon/') ? cover.slice('/gorsel/'.length)
         : katKapak ? `static/kategori-kapak/${katKapak[1]}-sosyal.jpg`
         : cover.startsWith('/assets/') ? 'static/'+cover.slice('/assets/'.length) : '';
-      const body=altyazi(n,await kapakKunyesi(env,n.slug));
+      const body=altyazi(n,await kapakKunyesi(env,n.slug),new Date(),ayar.sablon,mediaKey?await statikGorselAiMi(env,mediaKey):null);
       const platformlar=sosyalPlatformlariMedyaIleUyumla(platformSluglari(ayar),mediaKey);
+      // Metricool aboneliği olmadan, bağlı resmi hesaplara doğrudan kuyruğa al.
+      // Bağlı hesap yoksa eski onay/Metricool akışı korunur; böylece panelde
+      // otomasyon sessizce kaybolmaz ve kullanıcı hesap bağlayana dek içerik
+      // taslak olarak görünür kalır.
+      const nativeNetworks=platformlar.map(x=>({
+        'facebook-post':'facebook','instagram-post':'instagram',tiktok:'tiktok',youtube:'youtube'
+      }[x])).filter(Boolean);
+      if(ayar.otomatikPlanla && nativeNetworks.length){
+        const native=await queueAutopilotSocial(env,{
+          title:n.title,body,mediaKey,sourceSlug:n.slug,networks:nativeNetworks,
+          workspace_type:"agency",workspace_id:"btmedya-haber"
+        });
+        if(native.queued>0 || native.duplicate){
+          made++; result.created++; result.native_queued=(result.native_queued||0)+Number(native.queued||0);
+          result.items.push({slug:n.slug,status:native.duplicate?'native-duplicate':'native-queued',queued:native.queued||0,reason:native.reason||''});
+          continue;
+        }
+      }
       const yas=(Date.now()-new Date(n.published_at||0).getTime())/3600000;
       const otomatik=ayar.otomatikPlanla && Boolean(env.METRICOOL_USER_TOKEN) && platformlar.length>0 && yas>=0 && yas<=ayar.tazelikSaat;
       const yuva=otomatik ? await sonrakiYuva(env,ayar) : null;
@@ -1314,39 +2235,393 @@ async function hydrateR2FromManifest(env, limit=3){
   return result;
 }
 
+const D1_READ_INDEX_KEY='btmedya:d1-read-indexes:v2';
+const D1_READ_INDEX_RETRY_KEY='btmedya:d1-read-indexes:retry-after';
+async function ensureD1ReadIndexes(env){
+  if(!env.DB||!env.KV) return {ok:false,reason:'DB/KV binding missing'};
+  try{
+    if(await env.KV.get(D1_READ_INDEX_KEY)) return {ok:true,already:true};
+    const retryAt=Number(await env.KV.get(D1_READ_INDEX_RETRY_KEY)||0);
+    if(retryAt>Date.now()) return {ok:false,skipped:true,retryAt};
+  }catch{}
+  const indexes=[
+    "CREATE INDEX IF NOT EXISTS idx_news_pub_category_date ON news(category,published_at DESC) WHERE status='published'",
+    "CREATE INDEX IF NOT EXISTS idx_news_pub_date ON news(published_at DESC) WHERE status='published'",
+    "CREATE INDEX IF NOT EXISTS idx_news_pub_order ON news(COALESCE(published_at,updated_at) DESC) WHERE status='published'",
+    "CREATE INDEX IF NOT EXISTS idx_news_source_url ON news(source_url) WHERE source_url IS NOT NULL AND source_url<>''",
+    "CREATE INDEX IF NOT EXISTS idx_news_pub_cover ON news(cover_url) WHERE status='published' AND cover_url<>''",
+    "CREATE INDEX IF NOT EXISTS idx_media_pub_slot_created ON media(slot,created_at DESC) WHERE published=1 AND slot<>''",
+    "CREATE INDEX IF NOT EXISTS idx_news_intel_candidates ON news_intelligence(status,risk,source_tier,source_published_at,score DESC,updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_news_intel_status_score ON news_intelligence(status,score DESC,updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_news_intel_research ON news_intelligence(status,risk,source_tier,research_status,first_seen_at,score DESC,updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_merak_updated_category ON merak_sinyalleri(updated_at,kategori,puan DESC)"
+  ];
+  try{
+    for(const sql of indexes) await env.DB.prepare(sql).run();
+    await env.KV.put(D1_READ_INDEX_KEY,JSON.stringify({at:new Date().toISOString(),count:indexes.length}));
+    await env.KV.delete(D1_READ_INDEX_RETRY_KEY).catch(()=>{});
+    console.log('[d1] read optimization indexes ready',indexes.length);
+    return {ok:true,count:indexes.length};
+  }catch(error){
+    const message=String(error?.message||error);
+    const quota=/row read limit|exceeded d1|7500/i.test(message);
+    const now=new Date();
+    const retry=quota
+      ? Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()+1,0,5,0)
+      : Date.now()+15*60*1000;
+    await env.KV.put(D1_READ_INDEX_RETRY_KEY,String(retry),{expirationTtl:172800}).catch(()=>{});
+    console.warn('[d1] read optimization index setup deferred:',message.slice(0,240));
+    return {ok:false,error:message.slice(0,240),retryAt:retry};
+  }
+}
+
+const ARCHIVE_PAGE_CACHE_INVALIDATION_KEY='news:archive-page-cache-invalidation:v2';
+async function invalidateStaticArchivePageCaches(env){
+  if(!env.KV||!env.ASSETS) return {ok:false,reason:'KV/ASSETS binding missing'};
+  try{if(await env.KV.get(ARCHIVE_PAGE_CACHE_INVALIDATION_KEY)) return {ok:true,already:true};}catch{}
+  try{
+    const response=await env.ASSETS.fetch(new Request(new URL('/data/haberler.json','https://btmedya.com.tr')));
+    if(!response.ok) throw new Error('static news archive unavailable: HTTP '+response.status);
+    const archive=await response.json();
+    const slugs=(Array.isArray(archive)?archive:[]).map(x=>String(x?.slug||'')).filter(Boolean);
+    let deleted=0;
+    for(let i=0;i<slugs.length;i+=12){
+      const batch=slugs.slice(i,i+12);
+      const results=await Promise.all(batch.map(async slug=>{
+        await Promise.all([
+          env.KV.delete('public-news-page:v3:'+slug),
+          env.KV.delete('public-news-page-stale:v3:'+slug)
+        ]);
+        return 2;
+      }));
+      deleted+=results.reduce((sum,count)=>sum+count,0);
+    }
+    await env.KV.put(ARCHIVE_PAGE_CACHE_INVALIDATION_KEY,JSON.stringify({at:new Date().toISOString(),articles:slugs.length,keysDeleted:deleted}));
+    console.log('[archive-cache] refreshed stale HTML for static archive',JSON.stringify({articles:slugs.length,keysDeleted:deleted}));
+    return {ok:true,articles:slugs.length,keysDeleted:deleted};
+  }catch(error){
+    console.warn('[archive-cache] invalidation deferred:',String(error?.message||error).slice(0,220));
+    return {ok:false,error:String(error?.message||error).slice(0,220)};
+  }
+}
+
+const ARCHIVE_CORRECTION_SYNC_KEY='news:archive-corrections-sync:v2:complete';
+const ARCHIVE_CORRECTION_RETRY_KEY='news:archive-corrections-sync:v2:retry-after';
+const ARCHIVE_SOURCE_FIX_SLUGS=[
+  'karesi-kocaavsar-orman-yangini-kontrol-altina-alindi',
+  'balikesir-de-kira-fiyatlarinda-30-artis-bekleniyor',
+  'balikesir-in-en-kalabalik-pazari',
+  'balikesir-de-berber-ve-kuafor-fiyatlari-el-yakiyor',
+  'okul-doneminde-ayakkabicilar-carsisi-na-yogun-ilgi',
+  'mangalin-yeni-gozdesi-istiridye-mantari',
+  'balikesir-de-genclik-asisi-estetik-dunyasini-buyuluyor',
+  'kiralik-evlerde-yeni-donem-basliyor',
+  'balikesir-in-gelin-ayakkabilari-ve-kina-terlikleri-modasi',
+  'uzmanlardan-kilo-alma-ve-verme-stratejileri',
+  'beydonoglu-yaprak-satarken-festival-yonetiyor'
+];
+const ARCHIVE_COVER_FIXES=[
+  'balikesir-itfaiyesine-8-yeni-arac-katildi',
+  'edremit-altinkum-kanalizasyon-altyapi-yatirimi',
+  'balikesir-tarim-ve-hayvancilik-fuari-kapilarini-acti',
+  'balikesir-emniyet-7-13-eylul-2026-faaliyetleri',
+  'balikesir-ali-suuri-pazari-nda-fiyatlar-ne-durumda',
+  'gayrimenkul-uzmani-uyardi',
+  'igneli-epilasyonun-bilinmeyen-riskleri'
+];
+const ARCHIVE_COPY_FIX_SLUGS=[
+  'balikesir-de-kira-fiyatlarinda-30-artis-bekleniyor',
+  'edremit-altinkum-kanalizasyon-altyapi-yatirimi',
+  'balikesir-tarim-ve-hayvancilik-fuari-kapilarini-acti',
+  'btt-ogrenci-dostu-abonman-tarifelerini-duyurdu',
+  'balikesir-sehir-tiyatrosu-kanli-nigar-ile-sezonu-acti',
+  'balikesir-itfaiyesine-8-yeni-arac-katildi'
+];
+async function syncCuratedArchiveCorrections(env){
+  if(!env.DB||!env.KV||!env.ASSETS) return {ok:false,reason:'DB/KV/ASSETS binding missing'};
+  try{
+    if(await env.KV.get(ARCHIVE_CORRECTION_SYNC_KEY)) return {ok:true,already:true};
+    const retryAt=Number(await env.KV.get(ARCHIVE_CORRECTION_RETRY_KEY)||0);
+    if(retryAt>Date.now()) return {ok:false,skipped:true,retryAt};
+  }catch{}
+  try{
+    const response=await env.ASSETS.fetch(new Request(new URL('/data/haberler.json','https://btmedya.com.tr')));
+    if(!response.ok) throw new Error('static news archive unavailable: HTTP '+response.status);
+    const archive=await response.json();
+    const bySlug=new Map((Array.isArray(archive)?archive:[]).filter(x=>x?.slug).map(x=>[x.slug,x]));
+    const statements=[];
+    for(const slug of ARCHIVE_SOURCE_FIX_SLUGS){
+      const item=bySlug.get(slug);
+      if(item?.source_url) statements.push(env.DB.prepare(
+        "UPDATE news SET source_url=? WHERE slug=? AND status='published'"
+      ).bind(item.source_url,slug));
+    }
+    for(const slug of ARCHIVE_COVER_FIXES){
+      const item=bySlug.get(slug);
+      if(item && Object.prototype.hasOwnProperty.call(item,'cover_url')) statements.push(env.DB.prepare(
+        "UPDATE news SET cover_url=?,archive_note=?,updated_at=? WHERE slug=? AND status='published'"
+      ).bind(String(item.cover_url||''),String(item.archive_note||'').slice(0,1000),new Date().toISOString(),slug));
+    }
+    for(const slug of ARCHIVE_COPY_FIX_SLUGS){
+      const item=bySlug.get(slug);
+      if(item?.excerpt && item?.body){
+        const body=Array.isArray(item.body)?item.body.join('\n\n'):String(item.body);
+        statements.push(env.DB.prepare(
+          "UPDATE news SET excerpt=?,body=?,updated_at=? WHERE slug=? AND status='published'"
+        ).bind(item.excerpt,body,new Date().toISOString(),slug));
+      }
+    }
+    const results=statements.length?await env.DB.batch(statements):[];
+    const changed=results.reduce((sum,r)=>sum+Number(r?.meta?.changes||0),0);
+    await env.KV.put(ARCHIVE_CORRECTION_SYNC_KEY,JSON.stringify({
+      at:new Date().toISOString(),sourceFixes:ARCHIVE_SOURCE_FIX_SLUGS.length,
+      copyFixes:ARCHIVE_COPY_FIX_SLUGS.length,statements:statements.length,changed
+    }));
+    await env.KV.delete(ARCHIVE_CORRECTION_RETRY_KEY).catch(()=>{});
+    console.log('[archive-sync] curated article corrections applied',JSON.stringify({statements:statements.length,changed}));
+    return {ok:true,statements:statements.length,changed};
+  }catch(error){
+    const message=String(error?.message||error);
+    const quota=/row read limit|exceeded d1|7500/i.test(message);
+    const now=new Date();
+    const retry=quota
+      ? Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()+1,0,5,0)
+      : Date.now()+15*60*1000;
+    await env.KV.put(ARCHIVE_CORRECTION_RETRY_KEY,String(retry),{expirationTtl:172800}).catch(()=>{});
+    console.warn('[archive-sync] correction sync deferred:',message.slice(0,220));
+    return {ok:false,error:message.slice(0,220),retryAt:retry};
+  }
+}
+
+const PUBLISHED_ARCHIVE_OVERLAY_RETRY_KEY='news:published-snapshot:archive-overlay:refresh-after';
+async function overlayStaticArchiveOnPublishedSnapshot(env){
+  if(!env.KV||!env.ASSETS) return {ok:false,reason:'KV/ASSETS binding missing'};
+  try{
+    const retryAt=Number(await env.KV.get(PUBLISHED_ARCHIVE_OVERLAY_RETRY_KEY)||0);
+    if(retryAt>Date.now()) return {ok:true,skipped:true,retryAt};
+  }catch{}
+  try{
+    const response=await env.ASSETS.fetch(new Request(new URL('/data/haberler.json','https://btmedya.com.tr')));
+    if(!response.ok) throw new Error('static archive unavailable: HTTP '+response.status);
+    const archive=await response.json();
+    const current=await readPublishedNewsSnapshot(env);
+    const bySlug=new Map((current?.items||[]).filter(x=>x?.slug).map(x=>[x.slug,x]));
+    let changed=0;
+    for(const item of (Array.isArray(archive)?archive:[])){
+      if(!item?.slug) continue;
+      const old=bySlug.get(item.slug)||{};
+      const merged={...old,...item,id:old.id??item.id,status:old.status||'published'};
+      if(JSON.stringify(old)!==JSON.stringify(merged)) changed++;
+      bySlug.set(item.slug,merged);
+    }
+    const items=[...bySlug.values()].sort((a,b)=>{
+      const ad=Date.parse(a.published_at||a.updated_at||0)||0;
+      const bd=Date.parse(b.published_at||b.updated_at||0)||0;
+      return bd-ad;
+    }).slice(0,550);
+    if(changed||!current){
+      await env.KV.put(PUBLISHED_NEWS_SNAPSHOT_KEY,JSON.stringify({at:new Date().toISOString(),items}),{expirationTtl:PUBLISHED_NEWS_SNAPSHOT_TTL});
+      console.log('[news-snapshot] static archive overlay merged',changed,'records');
+    }
+    await env.KV.put(PUBLISHED_ARCHIVE_OVERLAY_RETRY_KEY,String(Date.now()+15*60*1000),{expirationTtl:172800});
+    return {ok:true,changed,items:items.length};
+  }catch(error){
+    const message=String(error?.message||error);
+    await env.KV.put(PUBLISHED_ARCHIVE_OVERLAY_RETRY_KEY,String(Date.now()+15*60*1000),{expirationTtl:172800}).catch(()=>{});
+    console.warn('[news-snapshot] archive overlay deferred:',message.slice(0,220));
+    return {ok:false,error:message.slice(0,220)};
+  }
+}
+
+const PUBLISHED_NEWS_SNAPSHOT_KEY='news:published-snapshot:v1:last-good';
+const PUBLISHED_NEWS_REFRESH_KEY='news:published-snapshot:v1:refresh-after';
+const PUBLISHED_NEWS_SNAPSHOT_TTL=7*24*60*60;
+async function readPublishedNewsSnapshot(env){
+  if(!env.KV) return null;
+  try{
+    const snapshot=await env.KV.get(PUBLISHED_NEWS_SNAPSHOT_KEY,'json');
+    return snapshot&&Array.isArray(snapshot.items)?snapshot:null;
+  }catch(e){
+    console.warn('[news-snapshot] KV read failed:',e?.message||e);
+    return null;
+  }
+}
+async function refreshPublishedNewsSnapshot(env){
+  if(!env.DB||!env.KV) return {ok:false,reason:'DB/KV binding missing'};
+  try{
+    const retryAt=Number(await env.KV.get(PUBLISHED_NEWS_REFRESH_KEY)||0);
+    if(retryAt>Date.now()) return {ok:false,skipped:true,retryAt};
+  }catch{}
+  try{
+    const result=await env.DB.prepare(
+      "SELECT id,slug,title,excerpt,body,category,author,cover_url,video_url,published_at,source_url,original_date,archive_note,updated_at FROM news WHERE status='published' AND COALESCE(slug,'')<>'' ORDER BY published_at DESC LIMIT 500"
+    ).all();
+    const items=Array.isArray(result?.results)?result.results:[];
+    const snapshot={at:new Date().toISOString(),items};
+    await env.KV.put(PUBLISHED_NEWS_SNAPSHOT_KEY,JSON.stringify(snapshot),{expirationTtl:PUBLISHED_NEWS_SNAPSHOT_TTL});
+    await env.KV.put(PUBLISHED_NEWS_REFRESH_KEY,String(Date.now()+15*60*1000),{expirationTtl:172800});
+    console.log('[news-snapshot] refreshed',items.length,'published articles');
+    return {ok:true,count:items.length};
+  }catch(error){
+    const message=String(error?.message||error);
+    const quota=/row read limit|exceeded d1|7500/i.test(message);
+    const now=new Date();
+    const retry=quota
+      ? Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()+1,0,5,0)
+      : Date.now()+15*60*1000;
+    await env.KV.put(PUBLISHED_NEWS_REFRESH_KEY,String(retry),{expirationTtl:172800}).catch(()=>{});
+    console.warn('[news-snapshot] refresh deferred:',message.slice(0,220));
+    return {ok:false,error:message.slice(0,220),retryAt:retry};
+  }
+}
+
 /* production-reconcile: keep GitHub main as the sole Cloudflare Workers Builds source of truth. */
 export default { async scheduled(controller, env, ctx){
-  /* Sabah Masası: her gün 08:00 İstanbul (05:00 UTC). Diğer 5 dakikalık
-     işler bu tetikte de çalışır; masa yeni haberleri yayınladığında sosyal
-     taslaklar bir sonraki 5 dakikalık turda hazırlanır. */
-  if(controller && controller.cron==='0 5 * * *'){
-    const masa=sabahMasasi(env)
-      .then(r=>console.log('[btmedya] sabah masasi',r.yayinlanan,'yayinda',r.taslak,'taslak',r.hatalar.length,'hata'))
-      .catch(e=>console.error('[btmedya] sabah masasi:',e?.message||e));
-    if(ctx?.waitUntil) ctx.waitUntil(masa); else await masa;
+  // Additive read-optimized indexes are installed once after D1's daily free
+  // quota window reopens. If quota is exhausted, KV backoff avoids retry spam.
+  await ensureD1ReadIndexes(env);
+  // Curated archive fixes are copied to matching published D1 rows once.
+  // Failed attempts back off until the daily free quota opens again.
+  await syncCuratedArchiveCorrections(env);
+  // Store a bounded last-good list, then merge corrected static archive
+  // records even while D1 is still over its daily free read quota.
+  await refreshPublishedNewsSnapshot(env);
+  await overlayStaticArchiveOnPublishedSnapshot(env);
+  // Clear old rendered HTML only after the source, copy and cover fields are
+  // present in KV; the next page request renders from repaired records.
+  await invalidateStaticArchivePageCaches(env);
+  const cron=String(controller?.cron||"");
+  const scheduledRaw=Number(controller?.scheduledTime||0);
+  const scheduledAt=new Date(scheduledRaw>1e12?scheduledRaw:(scheduledRaw?scheduledRaw*1000:Date.now()));
+  const minute=scheduledAt.getUTCMinutes();
+  const hour=scheduledAt.getUTCHours();
+
+  if(cron==="0 5 * * *"){
+    await ensureContentTaxonomy(env).catch(e=>console.error("[taxonomy] bootstrap:",e?.message||e));
+    const results=await Promise.allSettled([
+      sabahMasasi(env).then(r=>{
+        console.log("[btmedya] sabah masasi",r.yayinlanan,"yayinda",r.taslak,"taslak",r.hatalar.length,"hata");
+        // Otomatik yayınlananları IndexNow'a bildir (Bing/Yandex anında).
+        const sluglar=(r.secilen||[]).filter(s=>s.durum==="yayinlandi"&&s.slug).map(s=>s.slug);
+        if(sluglar.length){ aramaMotoruBildir(ctx,"https://btmedya.com.tr",sluglar); console.log("[btmedya] indexnow sabah",sluglar.length,"adres"); }
+      }),
+      satisOzeti(env).then(r=>console.log("[btmedya] satis ozeti",JSON.stringify(r)))
+    ]);
+    for(const r of results) if(r.status==="rejected") console.error("[btmedya] daily job:",r.reason?.message||r.reason);
     return;
   }
-  const intelligence=(controller && controller.cron==='*/15 * * * *')
-    ? runNewsIntelligence(env,{limit:12}).then(x=>console.log('[btmedya] news intelligence',x.scanned,'tarama',x.hot,'sıcak',x.errors.length,'hata')).catch(e=>console.error('[btmedya] news intelligence:',e?.message||e))
-    : Promise.resolve(null);
-  const task=recordAutomationHeartbeat(env).then(x=>console.log('[btmedya] scheduled heartbeat',x.heartbeatAt,'queued',x.queued,'overdue',x.overdue));
-  /* Yayındaki yeni haberleri sosyal panelde onay kuyruğuna hazırlar.
-     Otomatik yayın yapmaz: son yayın kararı kullanıcı onayından sonra Metricool'a gider. */
-  const drafts=autoPrepareSocialDrafts(env,3)
-    .then(x=>{ if(x.created) console.log('[btmedya] social drafts',x.created,'hazırlandı'); })
-    .catch(e=>console.error('[btmedya] social draft generator:',e?.message||e));
-  /* Gün içi haber istihbaratı: her 15 dakikada Google Trends TR, ulusal/yerel
-     yayınlar ve rakip görünürlük sinyalleri taranır. Bu katman yalnız keşif
-     kuyruğunu günceller; otomatik yayın için Sabah Masası'nın doğrulama
-     zinciri geçerlidir. */
-  const hepsi=Promise.all([task,metricool,archive,drafts,takip,intelligence]);
-  if(ctx?.waitUntil) ctx.waitUntil(hepsi); else await hepsi;
+
+  if(cron==="*/5 * * * *"){
+    // Use only one delivery/discovery/maintenance lane per event. This keeps
+    // the already-active cron expression compatible while the deployment
+    // platform finishes reconciling trigger metadata.
+    const slot=Math.floor(minute/5)%6;
+    try{
+      if(slot===0){
+        // Direct Social is the canonical publisher. Metricool is retained only
+        // as an optional legacy integration and is never run in direct mode.
+        if(String(env.BTMEDYA_SOCIAL_PUBLISHER||"direct").toLowerCase()!=="direct"){
+          const x=await processMetricoolQueue(env,5);
+          console.log("[btmedya] Metricool handoff",JSON.stringify({enabled:x.enabled,processed:x.processed,scheduled:x.scheduled,failed:x.failed,skipped:x.skipped}));
+        }else{
+          console.log("[btmedya] Metricool lane skipped: direct publisher is canonical");
+        }
+        const h=await recordAutomationHeartbeat(env);
+        console.log("[btmedya] scheduled heartbeat",h.heartbeatAt,"queued",h.queued,"overdue",h.overdue);
+      }else if(slot===1){
+        const x=await processDirectSocialQueue(env,5);
+        console.log("[btmedya] Direct Social handoff",JSON.stringify({enabled:x.enabled,processed:x.processed,published:x.published,failed:x.failed}));
+      }else if(slot===2 && minute===10){
+        // Kaynak taraması saatliktir. Cron altyapısı 5 dakikalık diğer
+        // teslimat/izleme şeritlerini korur; 40. dakikadaki ikinci slot
+        // bilinçli olarak boş bırakılır.
+        const x=await runNewsIntelligence(env,{limit:8});
+        console.log("[btmedya] haber istihbarati",JSON.stringify({scanned:x.scanned,added:x.added,hot:x.hot,errors:x.errors?.length||0}));
+      }else if(slot===3){
+        const x=await runAutopilot(env,{force:false,limit:2,skipRecentIntelligence:true});
+        console.log("[btmedya] autopilot",JSON.stringify({ok:x.ok,scanned:x.scanned,candidates:x.candidates,news:x.created_news,published:x.published_news,social:x.social_created,blocked:x.blocked,errors:x.error_count}));
+        // Autopilot otomatik yayınladıklarını IndexNow'a bildir.
+        const apSluglar=(x.items||[]).filter(it=>it.status==="published"&&it.slug).map(it=>it.slug);
+        if(apSluglar.length){ aramaMotoruBildir(ctx,"https://btmedya.com.tr",apSluglar); console.log("[btmedya] indexnow autopilot",apSluglar.length,"adres"); }
+      }else if(slot===4){
+        const x=await autoPrepareSocialDrafts(env,3);
+        if(x?.created) console.log("[btmedya] social drafts",x.created,"hazırlandı");
+      }else{
+        const settings=await ayarlariOku(env).catch(()=>({aglar:[],otomatikPlanla:false}));
+        if(hour%2===0){
+          const x=await gecikenleriKaydir(env,settings,5);
+          if(x) console.log("[btmedya] geciken sosyal planlar kaydirildi",x);
+        }else{
+          const x=await yayinlananlariIsaretle(env);
+          if(x) console.log("[btmedya] Metricool yayın durumu",x);
+        }
+      }
+      // Trusted-source article research is a dedicated maintenance lane.
+      // Run a small bounded batch on every 5-minute cron event so fresh leads
+      // do not wait for the social/autopilot rotation to reach its final slot.
+      const research=await enrichNewsIntelligenceSources(env,{limit:2});
+      if(research.attempted) console.log("[btmedya] source research queue",JSON.stringify({attempted:research.attempted,enriched:research.enriched,insufficient:research.insufficient,errors:research.errors?.length||0}));
+    }catch(e){console.error("[btmedya] scheduled lane:",e?.message||e);}
+    return;
+  }
+
+  // The platform can deliver a previously queued */15 event after a config
+  // update. Handle that legacy trigger explicitly instead of emitting
+  // "unknown cron trigger" or launching all monitoring jobs together.
+  if(cron==="*/15 * * * *"){
+    const slot=Math.floor(minute/15)%3;
+    try{
+      if(slot===0){
+        const x=await runSiteOsChecks(env,{limit:10});
+        console.log("[btmedya] site OS",JSON.stringify(x));
+      }else if(slot===1){
+        const x=await runAgencySupervisor(env,{force:false});
+        console.log("[btmedya] agency supervisor",JSON.stringify({ok:x.ok,alerts:x.summary?.alerts,clients:x.summary?.clients?.active,pendingApproval:x.summary?.content?.pendingApproval}));
+      }else{
+        const x=await merakRadariCalistir(env,{limit:8});
+        console.log("[btmedya] halkin merak radari",JSON.stringify({scanned:x.scanned,signals:x.signals,opportunities:x.opportunities,errors:x.errors?.length||0}));
+      }
+    }catch(e){console.error("[btmedya] rotating monitor:",e?.message||e);}
+    return;
+  }
+
+  console.warn("[btmedya] unknown cron trigger",cron);
 }, async fetch(request, env, ctx){
   const url = new URL(request.url);
 
-  if(url.hostname.startsWith('www.')){
-    url.hostname = url.hostname.slice(4);
+  // Tek kanonik origin: www ve ikincil hostlardan gelen tüm istekleri,
+  // admin oturumu veya API işlemi başlamadan önce ana domaine taşı.
+  // Path ve query aynen korunur; admin çerezleri tek hostta kalır.
+  const hedefHost = kanonikHedef(url.hostname);
+  if(hedefHost){
+    url.hostname = hedefHost;
     return Response.redirect(url.toString(), 301);
+  }
+
+  // Admin alt sayfaları doğrudan URL ile erişilebilir olmamalı. Giriş ekranı
+  // (/admin/) açık kalır; gerçek yönetim alt yolları imzalı oturum olmadan
+  // giriş ekranına döner. API'ler ayrıca kendi session kontrollerini uygular.
+  if(url.pathname.startsWith('/admin/') && url.pathname !== '/admin/'){
+    if(!(await validSession(request, oturumAnahtari(env)))){
+      // Yönetim arayüzünün kodu public/ altında statik varlıktır; HTML ekranları
+      // oturum ister, fakat stil/JS/manifest/font dosyaları giriş ekranına çevrilmemelidir.
+      // API uçları ayrı oturum denetimi yaptığından statik dosyayı açmak veri erişimi vermez.
+      const statikVarlik = /\.(?:css|js|mjs|json|webmanifest|png|jpe?g|webp|avif|gif|svg|ico|woff2?|ttf|otf|eot)$/i.test(url.pathname);
+      if(!statikVarlik){
+        // Sayfa isteğinde hedef korunur: girişten sonra okur istediği modüle döner.
+        const sayfa=/text\/html/.test(request.headers.get('accept')||'');
+        return Response.redirect(new URL(sayfa ? '/admin/?sonra='+encodeURIComponent(url.pathname+url.search) : '/admin/', url.origin), 302);
+      }
+    }
+  }
+  const coreApi=await btmedyaCoreApi(request,env,url,validSession); if(coreApi) return coreApi;
+  const siteOs=await siteOsApi(request,env,url); if(siteOs) return siteOs;
+  const windsorApi=await windsorAnalyticsApi(request,env,url,validSession,oturumAnahtari(env)); if(windsorApi) return windsorApi; // audit() aşağıdaki admin bloğuna ait; burada tanımsızdı ve her Windsor isteği 500 dönüyordu.
+
+  // Kaynak Masası'nın eski adresini kalıcı olarak yeni kanonik adrese taşı.
+  // Böylece eski bağlantılar korunur, Google iki ayrı içerik URL'si görmez.
+  if(url.pathname === '/kaynak-masasi' || url.pathname === '/kaynak-masasi/'){
+    return Response.redirect(new URL('/kaynaklar/' + url.search, url.origin), 301);
   }
 
   /* Admin kabuğu: API zaten oturum korumalı olsa da /admin/ HTML'inin
@@ -1356,8 +2631,12 @@ export default { async scheduled(controller, env, ctx){
      başarı sayfası gibi görünmez. CSS/JS/manifest gibi alt kaynaklar
      normal statik varlık olarak kalır; başarılı giriş mevcut kabuğu açar. */
   if(url.pathname === '/admin/' && request.method === 'GET'){
-    const authenticated = await validSession(request, env.ADMIN_SESSION_SECRET_SECRET);
-    const adminRes = await env.ASSETS.fetch(request);
+    const authenticated = await validSession(request, oturumAnahtari(env));
+    /* 6 Ekim: public/admin/index.html giriş formu değil, yönetim merkezine
+       yönlendiren kabuk. Oturumsuz okur oraya, oradan da (oturum yok) yine
+       /admin/'e gidiyordu: sonsuz döngü, giriş formu hiç görünmüyordu.
+       Oturum yoksa ayrı giriş sayfası (public/admin/giris/) sunulur. */
+    const adminRes = await env.ASSETS.fetch(authenticated ? request : new Request(new URL('/admin/giris/', url.origin), request));
     if(!adminRes.ok) return adminRes;
     const adminHeaders = new Headers(adminRes.headers);
     for(const [k,v] of Object.entries(guvenlikBasliklari(url.pathname))) adminHeaders.set(k,v);
@@ -1394,14 +2673,29 @@ export default { async scheduled(controller, env, ctx){
      Yalnız otomasyon/ önekine izin verilir; kasadaki diğer dosyalar
      "Siteye ekle" onayı olmadan buradan açılamaz. */
   if(url.pathname.startsWith('/gorsel/otomasyon/') && (request.method==='GET'||request.method==='HEAD')){
-    const key=decodeURIComponent(url.pathname.slice('/gorsel/'.length));
-    if(!/^otomasyon\/[a-z0-9-]+\.jpg$/.test(key) || !env.MEDIA) return text('Bulunamadı',404);
-    const obj=await env.MEDIA.get(key); if(!obj) return text('Bulunamadı',404);
-    return new Response(request.method==='HEAD'?null:obj.body,{headers:{'content-type':'image/jpeg','cache-control':'public, max-age=604800','access-control-allow-origin':'*'}});
+    let key='';
+    try{ key=decodeURIComponent(url.pathname.slice('/gorsel/'.length)); }catch{ return text('Bulunamadı',404); }
+    const match=key.match(/^otomasyon\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\.(jpg|jpeg|png|webp|svg)$/i);
+    if(!match || !env.MEDIA) return text('Bulunamadı',404);
+    const obj=await env.MEDIA.get(key);
+    if(!obj) return new Response('Görsel bulunamadı',{status:404,headers:{'content-type':'text/plain; charset=utf-8','cache-control':'no-store','x-btmedya-cover':'missing'}});
+    const ext=match[1].toLowerCase();
+    const mime={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',svg:'image/svg+xml'}[ext];
+    return new Response(request.method==='HEAD'?null:obj.body,{headers:{
+      'content-type':mime,'cache-control':'public, max-age=604800','access-control-allow-origin':'*',
+      'x-content-type-options':'nosniff',
+      ...(ext==='svg'?{'content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"}:{})
+    }});
+  }
+
+  if(url.pathname==='/api/admin/yayin-zinciri'){
+    if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
+    if(request.method!=='GET') return json({ok:false,error:'Method not allowed'},405,{'allow':'GET'});
+    return json(await zincirDurumu(env));
   }
 
   if(url.pathname==='/api/admin/sabah-masasi'){
-    if(!(await validSession(request, env.ADMIN_SESSION_SECRET_SECRET))) return json({ok:false,error:'Yetkisiz'},401);
+    if(!(await validSession(request, oturumAnahtari(env)))) return json({ok:false,error:'Yetkisiz'},401);
     if(request.method==='GET') return json({ok:true,ayarlar:await sabahAyarlari(env),rapor:await sabahRaporu(env),ai:Boolean(env.AI),kategoriler:KATEGORILER.map(k=>({anahtar:k.anahtar,kategori:k.kategori}))});
     if(request.method==='PUT'){
       const b=await request.json().catch(()=>null);
@@ -1442,33 +2736,67 @@ export default { async scheduled(controller, env, ctx){
     if(!mediaSec) return text('Medya yapılandırma hatası',503);
     const ok=await validMediaSig(key,url.searchParams.get('exp'),url.searchParams.get('sig'),mediaSec);
     if(!ok) return text('Geçersiz veya süresi dolmuş medya bağlantısı',403);
-    if(!env.MEDIA && !env.LEGACY_MEDIA) return text('Medya deposu yapılandırılmadı',503);
+    if(!env.MEDIA) return text('Medya deposu yapılandırılmadı',503);
     const found=await getMediaObject(env,key); const obj=found.obj; if(!obj)return text('Medya bulunamadı',404);
     return new Response(obj.body,{headers:{'content-type':obj.httpMetadata?.contentType||'application/octet-stream','cache-control':'public, max-age=86400'}});
   }
 
   if(url.pathname.startsWith('/api/')){
-    const rSales = await salesApi(request, env, url);
-    if(rSales) return rSales;
+    const gmailIntegration = await gmailIntegrationApi(request, env, url, await validSession(request, oturumAnahtari(env)));
+    if(gmailIntegration) return gmailIntegration;
+    const inspect = await adminPageInspectApi(request, env, url);
+    if(inspect) return inspect;
+    const auditGet = await adminAuditApi(request, env, url);
+    if(auditGet) return auditGet;
+    const audit = (response) => {
+
+      if(request.method!=='GET' && url.pathname.startsWith('/api/admin/')){
+        if(ctx?.waitUntil) ctx.waitUntil(recordAdminAudit(env,request,response));
+        else return recordAdminAudit(env,request,response);
+      }
+      return response;
+    };
+    const aiCommand = await adminAiCommandApi(request, env, url);
+    if(aiCommand) return audit(aiCommand);
+    const command = await adminCommandApi(request, env, url);
+    if(command) return audit(command);
+    const rTikTok = await tiktokApi(request, env); if(rTikTok) return rTikTok;
+    const rYouTube = await youtubeApi(request, env); if(rYouTube) return rYouTube;
+    const rX = await xApi(request, env); if(rX) return rX;
+    const rWhatsApp = await whatsappApi(request, env); if(rWhatsApp) return rWhatsApp;
+    const rManualIntegrations = await manualIntegrationApi(request, env, url);
+    if(rManualIntegrations) return audit(rManualIntegrations);
+    const rDirectSocial = await directSocialApi(request, env, url);
+    if(rDirectSocial) return rDirectSocial;
+    const rSales = await salesApi(request, env, url, ctx);
+    if(rSales) return audit(rSales);
+    const ras = await agencySupervisorApi(request, env, url);
+    if(ras) return audit(ras);
 
     const rw = await workflowApi(request, env, url);
-    if(rw) return rw;
+    if(rw) return audit(rw);
 
     const rcc = await controlCenterApi(request, env, url);
-    if(rcc) return rcc;
+    if(rcc) return audit(rcc);
+    const rkm = await kaynakMasasiApi(request, env, url);
+    if(rkm) return audit(rkm);
+    const rhh = await haberHavuzuApi(request, env, url, (req) => validSession(req, oturumAnahtari(env)));
+    if(rhh) return audit(rhh);
+    const rap = await autopilotApi(request, env, url);
+    if(rap) return audit(rap);
     const r1 = await newsApi(request, env, url, ctx);
-    if(r1) return r1;
+    if(r1) return audit(r1);
     if(env.DB){
       const rc = await contactApi(request, env, url, ctx);
-      if(rc) return rc;
-    const rs = await socialApi(request, env, url, ctx);
-    if(rs) return rs;
+      if(rc) return audit(rc);
+      const rs = await socialApi(request, env, url, ctx);
+      if(rs) return audit(rs);
     }
     if(env.DB && env.MEDIA){
       const r2 = await mediaApi(request, env);
-      if(r2) return r2;
+      if(r2) return audit(r2);
     }
-    return json({ok:false,error:'Not found'},404);
+    return audit(json({ok:false,error:'Not found'},404));
   }
 
   /* AI görünürlüğü: llms.txt, index.json, JSON-LD ve haber başına Markdown
@@ -1479,21 +2807,246 @@ export default { async scheduled(controller, env, ctx){
     if (ag) return ag;
   }
 
+  /* Temiz kategori rotaları:
+     Google ve kullanıcılar için /haberler/?kategori=... yerine kalıcı
+     /haberler/<kategori>/ adresleri. Kategori sayfası HTML'i sunucuda
+     D1'den hazırlanır; JS ayrıca zenginleştirme yapar. */
+  /* Kategori sistemi v3 (src/kategori-sistemi.js): bölüm adları, ilçeler ve
+     sınıflandırma tek kaynaktan gelir. Sunucu HTML'i ile tarayıcıda çizilen
+     liste aynı kimliği kullanır; bir haber iki yüzeyde farklı bölüme düşmez. */
+  const HABER_KATEGORILERI = Object.fromEntries(SITE_KATEGORILERI.map(k=>[k.anahtar,{label:k.ad,desc:k.aciklama}]));
+  function htmlKac(s){
+    return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  }
+  // Güncel kategori akışı 14 günlük yayın penceresi kullanır; tarih yoksa haber arşivde kalır, manşete çıkmaz.
+  // Public feed smoke tests accept a last-good KV snapshot while D1 quota recovers.
+  const HABER_AKISI_MAX_YAS_MS=14*24*60*60*1000;
+  const HABER_AKISI_GELECEK_TOLERANSI_MS=5*60*1000;
+  function haberAkisiGuncelMi(haber,now=Date.now()){
+    const ts=Date.parse(String(haber?.published_at||''));
+    return Number.isFinite(ts)&&ts<=now+HABER_AKISI_GELECEK_TOLERANSI_MS&&now-ts<=HABER_AKISI_MAX_YAS_MS;
+  }
+  async function temizKategoriSayfasi(request, env, url, key, ilce=''){
+    const kategoriBilgi=HABER_KATEGORILERI[key];
+    if(!kategoriBilgi) return null;
+    const ilceAd=ilce?BALIKESIR_ILCELERI[ilce]:'';
+    if(ilce && !ilceAd) return null;
+    const bilgi=ilceAd?{label:ilceAd,desc:ilceAd+' (Balıkesir) haberleri: belediye, ulaşım, ekonomi, eğitim ve kent yaşamından kaynaklı gündem.'}:kategoriBilgi;
+    const ilceNorm=s=>kategoriNormal(s);
+    let base=await env.ASSETS.fetch(new Request(new URL('/haberler/index.html',url.origin),{headers:{accept:'text/html'}}));
+    if(!base.ok) return new Response('Kategori sayfası hazırlanamadı',503);
+    let html=await base.text();
+
+    // Bölüm listesi: ana bölümü bu olan haberler + ikincil olarak bu bölüme
+    // giren haberler (ör. Balıkesir'deki ekonomi haberi Ekonomi'de de görünür).
+    let items=[], ilceSayilari={},rows=null;
+    const categoryHotKey='news:category-index:v1:hot';
+    const categoryStaleKey='news:category-index:v1:last-good';
+    if(env.KV){
+      try{
+        const hot=await env.KV.get(categoryHotKey,'json');
+        if(hot&&Array.isArray(hot.rows)) rows=hot.rows;
+      }catch(e){console.warn('[category] KV hot cache read failed:',e?.message||e);}
+    }
+    if(!rows&&env.DB){
+      try{
+        const result=await env.DB.prepare(
+          "SELECT slug,title,excerpt,category,cover_url,published_at,updated_at FROM news WHERE status='published' AND slug<>'' ORDER BY published_at DESC LIMIT 500"
+        ).all();
+        rows=result?.results||[];
+        if(env.KV) await Promise.all([
+          env.KV.put(categoryHotKey,JSON.stringify({rows,cached_at:new Date().toISOString()}),{expirationTtl:60}).catch(()=>{}),
+          env.KV.put(categoryStaleKey,JSON.stringify({rows,cached_at:new Date().toISOString()}),{expirationTtl:21600}).catch(()=>{})
+        ]);
+      }catch(e){
+        console.warn('[category] D1 unavailable; trying last-good category index:',e?.message||e);
+        if(env.KV){
+          try{const stale=await env.KV.get(categoryStaleKey,'json');if(stale&&Array.isArray(stale.rows)) rows=stale.rows;}catch{}
+        }
+        if(!rows) rows=[];
+      }
+    }
+    const categoryNow=Date.now();
+    rows=(rows||[]).filter(haber=>haberAkisiGuncelMi(haber,categoryNow));
+    const kapaklar=await uretilmisKapaklar(env).catch(()=>new Map());
+    if(rows.length){
+      const bolum=rows.map(n=>({n,c:kategoriCoz(n)})).filter(x=>kategoridenMi(x.n,key,x.c));
+      if(key==='balikesir') for(const x of bolum){
+        const metin=ilceNorm(x.n.title+' '+x.n.excerpt+' '+x.n.category);
+        for(const a of Object.keys(BALIKESIR_ILCELERI)) if(new RegExp('\\b'+a+'\\b').test(metin)) ilceSayilari[a]=(ilceSayilari[a]||0)+1;
+      }
+      items=bolum
+        .filter(x=>!ilce||new RegExp('\\b'+ilce+'\\b').test(ilceNorm(x.n.title+' '+x.n.excerpt+' '+x.n.category)))
+        .slice(0,30).map(x=>({...x.n,cover_url:kapakSec(x.n,kapaklar),_c:x.c}));
+    }
+
+    let coverMap={};
+    try{
+      const cr=await env.ASSETS.fetch(new Request(new URL('/data/haber-kapak-kaynagi.json',url.origin)));
+      if(cr.ok) coverMap=await cr.json();
+    }catch{}
+
+    const tarih=n=>n.published_at?new Date(n.published_at).toLocaleDateString('tr-TR',{day:'numeric',month:'long',year:'numeric'}):'';
+    const gorselEtiketi=n=>!n.cover_url?'Kapak bekliyor · genel yer tutucu':(coverMap[n.slug]==='gercek'?'Gerçek çekim':coverMap[n.slug]==='arsiv'?'Arşiv fotoğrafı':coverMap[n.slug]==='grafik'?'BTMEDYA grafik':coverMap[n.slug]==='harita'?'Harita':'Temsili görsel');
+    // Kart etiketi: haberin kendi ana bölümü + alt konu (EKONOMİ · EMLAK).
+    const etiket=n=>htmlKac(n._c.ad+(n._c.alt?' · '+n._c.alt:''));
+    const konu=n=>n._c.ana===key?n._c.alt:n._c.ad;
+    const kare=img=>img.replace(/(\/assets\/haber-kapak\/[^/]+)\.webp$/,'$1-foto.webp');
+    const kartHtml=(n)=>{
+      const img=kare(n.cover_url || '/assets/paylasim/haberler.webp');
+      return '<article class="hm-kat-sunucu-kart" data-konu="'+htmlKac(konu(n))+'">'+
+        '<a class="hm-kart" data-kat="'+n._c.ana+'" href="/haberler/'+encodeURIComponent(n.slug)+'">'+
+        '<figure><img src="'+htmlKac(img)+'" alt="'+htmlKac(n.cover_url?n.title:'BTMEDYA genel haber yer tutucusu')+'" loading="lazy" decoding="async" width="600" height="450"><span class="hm-kaynak">'+htmlKac(gorselEtiketi(n))+'</span></figure>'+
+        '<span class="hm-ust-bilgi"><span class="hm-kat">'+etiket(n)+'</span><time class="hm-zaman" datetime="'+htmlKac(n.published_at||'')+'">'+htmlKac(tarih(n))+'</time></span>'+
+        '<h3>'+htmlKac(n.title)+'</h3><p class="hm-kat-spot">'+htmlKac(n.excerpt||'')+'</p></a></article>';
+    };
+    // Bölüm manşeti: en yeni haber geniş kartta, başlığı basılı tam kapakla.
+    const lider=items[0];
+    const manset=lider?'<article class="hm-kat-manset" data-konu="'+htmlKac(konu(lider))+'"><a href="/haberler/'+encodeURIComponent(lider.slug)+'" data-kat="'+lider._c.ana+'">'+
+      '<figure><img src="'+htmlKac(lider.cover_url || '/assets/paylasim/haberler.webp')+'" alt="'+htmlKac(lider.cover_url?lider.title:'BTMEDYA genel haber yer tutucusu')+'" decoding="async" fetchpriority="high" width="1200" height="675"></figure>'+
+      '<div class="hm-kat-manset-metin"><span class="hm-ust-bilgi"><span class="hm-kat">'+etiket(lider)+'</span><span class="hm-format">'+htmlKac(gorselEtiketi(lider))+'</span><time class="hm-zaman" datetime="'+htmlKac(lider.published_at||'')+'">'+htmlKac(tarih(lider))+'</time></span>'+
+      '<h3>'+htmlKac(lider.title)+'</h3><p>'+htmlKac(lider.excerpt||'')+'</p></div></a></article>':'';
+    const cards=items.slice(1).map(kartHtml).join('');
+
+    // Konu çipleri: Balıkesir'de haberi olan ilçeler (gerçek adresler),
+    // diğer bölümlerde alt konular (sayfa içi süzgeç, ayrı adres üretmez).
+    let konular='';
+    if(key==='balikesir'){
+      const ilceler=Object.entries(ilceSayilari).sort((a,b)=>b[1]-a[1]);
+      if(ilceler.length) konular='<nav class="hm-kat-konular" aria-label="İlçeler"><a href="/haberler/balikesir/"'+(ilce?'':' aria-current="page"')+'>Tüm Balıkesir</a>'+
+        ilceler.map(([a,s])=>'<a href="/haberler/balikesir/'+a+'/"'+(a===ilce?' aria-current="page"':'')+'>'+htmlKac(BALIKESIR_ILCELERI[a])+'<small>'+s+'</small></a>').join('')+'</nav>';
+    }else{
+      const say={};
+      for(const n of items){const k=konu(n); if(k) say[k]=(say[k]||0)+1;}
+      const alt=Object.entries(say).filter(([,s])=>s>0).sort((a,b)=>b[1]-a[1]).slice(0,8);
+      if(alt.length) konular='<div class="hm-kat-konular" role="group" aria-label="Konuya göre süz"><button type="button" data-hm-konu="" aria-pressed="true">Tümü</button>'+
+        alt.map(([k,s])=>'<button type="button" data-hm-konu="'+htmlKac(k)+'" aria-pressed="false">'+htmlKac(k)+'<small>'+s+'</small></button>').join('')+'</div>';
+    }
+    const yol='<nav class="hm-kat-yol" aria-label="Sayfa yolu"><a href="/haberler/">Haberler</a><span aria-hidden="true">›</span>'+
+      (ilceAd?'<a href="/haberler/balikesir/">Balıkesir</a><span aria-hidden="true">›</span>':'')+'<span aria-current="page">'+htmlKac(bilgi.label)+'</span></nav>';
+    const diger='<nav class="hm-kat-diger" aria-label="Diğer haber bölümleri"><strong>Diğer bölümler</strong><div>'+
+      SITE_KATEGORILERI.filter(k=>k.anahtar!==key).map(k=>'<a href="/haberler/'+k.anahtar+'/" data-kat="'+k.anahtar+'">'+htmlKac(k.ad)+'</a>').join('')+'</div></nav>';
+
+    const title=bilgi.label+' Haberleri | BTMEDYA Haber Merkezi';
+    const canonical=url.origin+'/haberler/'+key+'/'+(ilce?ilce+'/':'');
+    const block='<section class="hm-katsayfa" data-hm-katsayfa data-kat="'+key+'" aria-labelledby="hm-kategori-h1">'+yol+
+      '<div class="hm-kat-bas"><h2 id="hm-kategori-h1" aria-label="'+htmlKac(bilgi.label)+'">'+htmlKac(bilgi.label)+'<span class="hm-golge" aria-hidden="true">'+htmlKac(bilgi.label)+'</span></h2>'+
+      '<p>'+htmlKac(bilgi.desc)+'</p><small>'+items.length+' haber · en yeniden eskiye</small></div>'+konular+
+      (lider?manset+(cards?'<div class="hm-izgara hm-kat-sunucu-izgara">'+cards+'</div>':''):'<p class="hm-bos">Bu kategoride henüz yayımlanmış haber yok.</p>')+
+      diger+
+      '<section class="hm-ilkeler hm-kat-kaynak" aria-label="Kategori yayın ilkeleri"><div><b>Kaynak</b><span>Haber kaynağı ve yayın tarihi kartlarda korunur.</span></div><div><b>Görsel</b><span>Gerçek çekim, arşiv, grafik veya temsili görsel açıkça etiketlenir.</span></div><div><b>Güncellik</b><span>Liste D1 yayın akışından hazırlanır ve yeni yayınlarla güncellenir.</span></div></section>'+
+      '</section>';
+
+    // Yapılandırılmış veri: kategori adresine ait CollectionPage + sayfa yolu
+    // + haber listesi. Taban sayfanın /haberler/ JSON-LD'si kategori
+    // sayfasında yanlış adresi bildiriyordu; değiştirilir.
+    const yolListe=[{n:'BTMEDYA',u:url.origin+'/'},{n:'Haberler',u:url.origin+'/haberler/'}];
+    if(ilceAd) yolListe.push({n:'Balıkesir',u:url.origin+'/haberler/balikesir/'});
+    yolListe.push({n:bilgi.label,u:canonical});
+    const ld={'@context':'https://schema.org','@graph':[
+      {'@type':'CollectionPage','@id':canonical+'#sayfa','url':canonical,'name':title,'description':bilgi.desc,'inLanguage':'tr-TR',
+       'isPartOf':{'@type':'WebSite','@id':url.origin+'/#website','url':url.origin+'/','name':'BTMEDYA'},
+       'publisher':{'@type':'NewsMediaOrganization','@id':url.origin+'/#organization','name':'BTMEDYA','url':url.origin+'/'},
+       'breadcrumb':{'@id':canonical+'#yol'},'mainEntity':{'@id':canonical+'#liste'}},
+      {'@type':'BreadcrumbList','@id':canonical+'#yol','itemListElement':yolListe.map((x,i)=>({'@type':'ListItem','position':i+1,'name':x.n,'item':x.u}))},
+      {'@type':'ItemList','@id':canonical+'#liste','numberOfItems':items.length,'itemListElement':items.slice(0,20).map((n,i)=>({'@type':'ListItem','position':i+1,'url':url.origin+'/haberler/'+encodeURIComponent(n.slug),'name':n.title}))}
+    ]};
+    const ldHtml='<script type="application/ld+json">'+JSON.stringify(ld).replace(/</g,'\\u003c')+'</script>';
+
+    html=html.replace('<html lang="tr">','<html lang="tr" data-bt-haber-kategori="'+key+'"'+(ilce?' data-bt-haber-ilce="'+ilce+'"':'')+'>');
+    html=html.replace('<main class="hm" id="icerik">','<main class="hm kategori-modu" id="icerik">');
+    html=html.replace(/<title>[^<]*<\/title>/i,'<title>'+htmlKac(title)+'</title>');
+    html=html.replace(/<meta name="description" content="[^"]*">/i,'<meta name="description" content="'+htmlKac(bilgi.desc)+'">');
+    html=html.replace(/<link rel="canonical" href="[^"]*">/i,'<link rel="canonical" href="'+canonical+'">');
+    html=html.replace(/<meta property="og:url" content="[^"]*">/i,'<meta property="og:url" content="'+canonical+'">');
+    html=html.replace(/<meta property="og:title" content="[^"]*">/i,'<meta property="og:title" content="'+htmlKac(title)+'">');
+    html=html.replace(/<meta property="og:description" content="[^"]*">/i,'<meta property="og:description" content="'+htmlKac(bilgi.desc)+'">');
+    html=html.replace(/<meta name="twitter:title" content="[^"]*">/i,'<meta name="twitter:title" content="'+htmlKac(title)+'">');
+    html=html.replace(/<meta name="twitter:description" content="[^"]*">/i,'<meta name="twitter:description" content="'+htmlKac(bilgi.desc)+'">');
+    html=html.replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>\s*<script type="application\/ld\+json">[\s\S]*?<\/script>/i,()=>ldHtml);
+    html=html.replace(/<section class="hm-katsayfa" data-hm-katsayfa aria-live="polite"><\/section>/i,()=>block);
+    // Kategori sayfası arşiv ile aynı içeriği tekrar etmez. Arşiv kartlarını
+    // DOM'dan da çıkarıyoruz; böylece Google aynı 27 eski haberi sekiz
+    // kategori sayfasında tekrar tekrar görmez.
+    const arsivAt=html.indexOf('<section class="hm-arsiv"');
+    const mainEnd=arsivAt>=0 ? html.indexOf('</main>',arsivAt) : -1;
+    if(arsivAt>=0 && mainEnd>arsivAt) html=html.slice(0,arsivAt)+html.slice(mainEnd);
+    return new Response(html,{status:200,headers:{...guvenlikBasliklari(url.pathname),'content-type':'text/html; charset=utf-8','x-robots-tag':robotsBasligi(url.pathname),'cache-control':'public, max-age=60, s-maxage=60, must-revalidate','cache-tag':'btmedya-html'}});
+  }
+
+  // Eski sorgu tabanlı kategori adresleri kalıcı temiz rotaya gider.
+  if(url.pathname==='/haberler/' && url.searchParams.has('kategori')){
+    const key=String(url.searchParams.get('kategori')||'').toLowerCase();
+    if(HABER_KATEGORILERI[key]) return Response.redirect(new URL('/haberler/'+key+'/',url.origin).toString(),301);
+  }
+
+  const ilceMatch=url.pathname.match(/^\/haberler\/balikesir\/([a-z]+)\/$/);
+  if(ilceMatch && BALIKESIR_ILCELERI[ilceMatch[1]]){
+    const yanit=await temizKategoriSayfasi(request,env,url,'balikesir',ilceMatch[1]);
+    // Haberi olmayan ilçe sayfası boş içerik olarak dizine girmesin.
+    if(yanit && !(await yanit.clone().text()).includes('hm-kat-sunucu-kart')){ const h=new Headers(yanit.headers); h.set('x-robots-tag','noindex, follow'); return new Response(yanit.body,{status:200,headers:h}); }
+    return yanit;
+  }
+  const temizKatMatch=url.pathname.match(/^\/haberler\/([a-z]+)\/$/);
+  if(temizKatMatch && HABER_KATEGORILERI[temizKatMatch[1]]) return await temizKategoriSayfasi(request,env,url,temizKatMatch[1]);
+
   /* HABER SAYFASI — once statik dosya, yoksa D1'den uretim.
      Depodaki 27 haber oldugu gibi kalir; panelden girilen yeni haberler
      dosya olusturmadan kendi adresinde yayina girer. */
-  if(url.pathname.startsWith('/haberler/') && url.pathname !== '/haberler/'){
+  // Haber altındaki CSS/JS/görselleri dinamik haber slug'ı sanma; önce Static
+  // Assets katmanına bırak. Aksi halde /haberler/portal.css gibi dosyalar D1
+  // sorgusuna girip 500 dönebiliyor ve sayfa biçimsiz kalıyordu.
+  if(url.pathname.startsWith('/haberler/') && url.pathname !== '/haberler/' && !/\.[a-z0-9]+$/i.test(url.pathname)){
     // Once veritabani, sonra statik dosya. Boylece panelden yapilan duzenleme
     // ve video kutuphanesi anahtari 27 eski haberde de gecerli olur; D1'e
     // ulasilamazsa depodaki statik surum yedek olarak devreye girer.
     {
       const slug = decodeURIComponent(url.pathname.slice('/haberler/'.length).replace(/\.html$/,'').replace(/\/$/,''));
+      const pageCacheKey=`public-news-page:v3:${slug}`;
+      const stalePageCacheKey=`public-news-page-stale:v3:${slug}`;
       if(slug){
+        const pageResponse=(html,cacheState)=>new Response(html,{
+          headers:{...guvenlikBasliklari(url.pathname),
+                   'content-type':'text/html; charset=utf-8',
+                   'x-robots-tag':robotsBasligi(url.pathname),
+                   'x-btmedya-news-cache':cacheState,
+                   'cache-control':'public, max-age=60, s-maxage=60, must-revalidate',
+                   'cache-tag':'btmedya-html'}
+        });
+        // 60 saniyelik sicak cache, tekrar eden ziyaretlerde D1 satir okumasini
+        // azaltir. Uzun cache ise D1 kota/erisim hatasinda son dogrulanmis sayfayi
+        // 6 saat korur; yalniz D1 basarisiz oldugunda kullanilir.
+        if(env.KV){
+          try{
+            const cachedHtml=await env.KV.get(pageCacheKey);
+            if(cachedHtml) return pageResponse(cachedHtml,'KV-HIT');
+          }catch(e){console.warn('[news-page] hot KV cache unavailable:',e?.message||e);}
+        }
         let n = null;
+        let newsLookupFailed=false;
         if(env.DB){
-          n = await env.DB.prepare(
-            "SELECT * FROM news WHERE slug=? AND status='published'"
-          ).bind(slug).first();
+          try{
+            n = await env.DB.prepare(
+              "SELECT * FROM news WHERE slug=? AND status='published'"
+            ).bind(slug).first();
+          }catch(e){
+            newsLookupFailed=true;
+            // Once son dogrulanmis KV sayfasini dene; bulunamazsa statik arsive gec.
+            console.warn('[news-page] D1 lookup failed; trying KV/static fallback:',e?.message||e);
+            if(env.KV){
+              try{
+                const staleHtml=await env.KV.get(stalePageCacheKey);
+                if(staleHtml) return pageResponse(staleHtml,'KV-STALE');
+              }catch(cacheError){console.warn('[news-page] stale KV cache unavailable:',cacheError?.message||cacheError);}
+            }
+          }
+        }
+        // D1 günlük kotası/erişimi kapalıysa son doğrulanmış yayın snapshot'ını kullan.
+        // D1 sorgusu başarılı olup kayıt yoksa yayından kaldırılmış haber geri getirilmez.
+        if(!n && newsLookupFailed){
+          const snapshot=await readPublishedNewsSnapshot(env);
+          n=(snapshot?.items||[]).find(item=>item.slug===slug)||null;
+          if(n) console.warn('[news-page] served from last-good published KV snapshot:',slug);
         }
         // D1 kaydi yoksa repository'deki gerçek haber arşivinden üret.
         if(!n && env.ASSETS){
@@ -1520,21 +3073,58 @@ export default { async scheduled(controller, env, ctx){
         if(n){
           // Video kutuphanesi kaydi: kendi kanalimiza tasinmissa oraya yonlenir.
           let vlib=null;
-          const vsrc=String(n.video_url||'');
-          if(vsrc){
-            const m=vsrc.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([A-Za-z0-9_-]{11})|^([A-Za-z0-9_-]{11})$/);
-            const yid=m?(m[1]||m[2]):'';
-            if(yid) vlib=await env.DB.prepare('SELECT * FROM video_library WHERE youtube_id=?').bind(yid).first();
+          // Statik arsiv haberi, D1 kota hatasi olsa da videosuz sayfa olarak
+          // yayinlanabilmeli. Video kutuphanesi yalniz D1 erisilebilirken okunur.
+          if(env.DB){
+            try{
+              const vsrc=String(n.video_url||'');
+              if(vsrc){
+                const m=vsrc.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([A-Za-z0-9_-]{11})|^([A-Za-z0-9_-]{11})$/);
+                const yid=m?(m[1]||m[2]):'';
+                if(yid) vlib=await env.DB.prepare('SELECT * FROM video_library WHERE youtube_id=?').bind(yid).first();
+              }
+              if(!vlib) vlib=await env.DB.prepare('SELECT * FROM video_library WHERE news_slug=?').bind(slug).first();
+            }catch(e){
+              console.warn('[news-page] video library unavailable; rendering article without library metadata:',e?.message||e);
+            }
           }
-          if(!vlib) vlib=await env.DB.prepare('SELECT * FROM video_library WHERE news_slug=?').bind(slug).first();
-          return new Response(renderNewsPage(n, url.origin, vlib), {
-            headers:{...guvenlikBasliklari(url.pathname),
-                     'content-type':'text/html; charset=utf-8',
-                     'x-robots-tag':robotsBasligi(url.pathname),
-                     'cache-control':'public, max-age=300, s-maxage=600'}
-          });
+          const kapaklar=await uretilmisKapaklar(env);
+        n={...n,cover_url:kapakSec(n,kapaklar),kapak_turu:kapaklar.get(n.slug)||'',cover_credit:n.cover_credit||n.archive_note||''};
+        // Kaynak veya AI kapaklarının gerçek medya kaydını bulup künye bilgisini
+        // haber fotoğrafının altında göster; lisans kanıtı D1 media satırında kalır.
+        if(env.DB && String(n.cover_url||'').startsWith('/pub/')){
+          try{
+            const coverKey=decodeURIComponent(String(n.cover_url).slice('/pub/'.length).split(/[?#]/)[0]);
+            const coverMedia=await env.DB.prepare('SELECT ai_generated,source_note,source_url,license_url,width,height FROM media WHERE key=? AND published=1').bind(coverKey).first();
+            if(coverMedia){
+              n.cover_credit=String(coverMedia.source_note||'');
+              n.cover_width=Number(coverMedia.width||0);
+              n.cover_height=Number(coverMedia.height||0);
+              if(Number(coverMedia.ai_generated)===1) n.kapak_turu='ai';
+              else if(coverMedia.license_url) n.kapak_turu='gercek';
+            }
+          }catch(e){console.warn('[news-page] cover provenance unavailable:',e?.message||e);}
+        }
+          const related=await ilgiliHaberler(env,n);
+          const html=renderNewsPage(n, url.origin, vlib, related);
+          if(env.KV){
+            try{
+              await env.KV.put(pageCacheKey,html,{expirationTtl:60});
+              await env.KV.put(stalePageCacheKey,html,{expirationTtl:21600});
+            }catch(e){console.warn('[news-page] KV page cache write failed:',e?.message||e);}
+          }
+          return pageResponse(html,'ORIGIN');
         }
       }
+      const staticResponse=await servisEt(request,env);
+      if(slug && env.KV && staticResponse.ok && (staticResponse.headers.get('content-type')||'').includes('text/html')){
+        try{
+          const staticHtml=await staticResponse.clone().text();
+          await env.KV.put(pageCacheKey,staticHtml,{expirationTtl:60});
+          await env.KV.put(stalePageCacheKey,staticHtml,{expirationTtl:21600});
+        }catch(e){console.warn('[news-page] static HTML KV cache write failed:',e?.message||e);}
+      }
+      return staticResponse;
     }
     return servisEt(request, env);
   }
@@ -1550,19 +3140,14 @@ export default { async scheduled(controller, env, ctx){
 /* Politika yola göre kurulur, çünkü sitenin iki ayrı ihtiyacı var.
 
    Kamuya açık sayfalar satır içi script kullanmıyor, bu yüzden orada
-   script-src 'self' kalıyor. Yönetici paneli ise satır içi script ve
-   on* öznitelikleriyle yazılmış; ona aynı kuralı uygularsak panel
-   sessizce çalışmaz hale gelir, o yüzden yalnızca /admin/ altında
-   'unsafe-inline' açılıyor.
+   script-src 'self' kalıyor. Yönetici ve sosyal stüdyo panelleri ise
+   mevcut inline uygulama kodu nedeniyle ayrı bir CSP dalı kullanıyor.
 
    i.ytimg.com haber sayfalarındaki video kapak görselleri için,
    youtube-nocookie.com ise tıklayınca oluşturulan gömülü oynatıcı için
    gerekli. İkisi de src/news-page.js içinde kullanılıyor. */
-/* CSP notu:
-   Anasayfa ve dinamik haber şablonu erişilebilirlik ve küçük paket boyutu
-   için satır içi, güvenilir uygulama betikleri kullanır. Bu nedenle public
-   sayfalarda script-src 'unsafe-inline' açıkça tanımlıdır. Kullanıcı üretimli
-   HTML ise Worker tarafında kaçışlanır; admin API oturum korumalıdır. */
+/* CSP notu: Kullanıcı üretimli HTML Worker tarafında kaçışlanır; admin API
+   oturum korumalıdır. Public sayfalarda inline script istisnası açılmaz. */
 function nonceUret() {
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);
@@ -1579,26 +3164,28 @@ const CF_ANALYTICS_BETIK = 'https://static.cloudflareinsights.com';
 const CF_ANALYTICS_UC = 'https://cloudflareinsights.com';
 
 function cspKur(pathname, nonce) {
-  const panel = pathname.startsWith('/admin');
+  const panel = pathname.startsWith('/admin') || pathname.startsWith('/social-studio');
+  const scriptInline = panel ? " 'unsafe-inline'" : '';
   return [
     "default-src 'self'",
-    `script-src 'self' 'unsafe-inline' ${CF_ANALYTICS_BETIK} https://tracker.metricool.com`,
+    `script-src 'self'${scriptInline} ${CF_ANALYTICS_BETIK} https://tracker.metricool.com`,
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
-    "img-src 'self' data: blob: https://i.ytimg.com",
-    "media-src 'self' blob:",
-    "frame-src https://www.youtube-nocookie.com",
+    "img-src 'self' data: blob: https://i.ytimg.com https://tracker.metricool.com https://assets.btmedya.com.tr",
+    "media-src 'self' blob: https://cdn.jsdelivr.net https://assets.btmedya.com.tr",
+    "frame-src https://www.youtube-nocookie.com https://www.youtube.com",
     `connect-src 'self' ${CF_ANALYTICS_UC} https://tracker.metricool.com`,
     "form-action 'self'",
     "frame-ancestors 'self'",
     "base-uri 'self'",
     "object-src 'none'",
+    "worker-src 'self' blob:",
     "upgrade-insecure-requests"
   ].join('; ');
 }
 
 function guvenlikBasliklari(pathname, nonce) {
-  return {
+  const headers = {
     'content-security-policy': cspKur(pathname, nonce || nonceUret()),
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'strict-origin-when-cross-origin',
@@ -1607,10 +3194,14 @@ function guvenlikBasliklari(pathname, nonce) {
     'x-frame-options': 'SAMEORIGIN',
     'x-permitted-cross-domain-policies': 'none',
     'cross-origin-opener-policy': 'same-origin',
-    // İçerik kullanım politikası (contentsignals.org): arama ve yapay zekâ
-    // yanıtında alıntı evet, model eğitimi hayır.
-    'content-signal': ICERIK_SINYALI
+    'cross-origin-resource-policy': pathname.startsWith('/admin') ? 'same-origin' : 'same-site',
+    'origin-agent-cluster': '?1'
   };
+  // robots.txt body is parsed as a crawler directive file. Do not attach the
+  // Content-Signal HTTP header to this endpoint: Lighthouse/robots parsers
+  // treat it as an unknown robots directive. Keep the header on other pages.
+  if (pathname !== '/robots.txt') headers['content-signal'] = ICERIK_SINYALI;
+  return headers;
 }
 
 /* Uzun ömürlü varlıklar uzun önbelleğe, HTML kısa önbelleğe.
@@ -1620,7 +3211,7 @@ function onbellek(pathname) {
     return 'public, max-age=31536000, immutable';
   if (/\.(?:css|js)$/i.test(pathname))
     return 'public, max-age=3600, must-revalidate';
-  return 'public, max-age=300, must-revalidate';
+  return 'public, max-age=60, s-maxage=60, must-revalidate';
 }
 
 /* Site haritasi, Google News haritasi ve RSS depoda elle tutulan statik
@@ -1649,25 +3240,55 @@ function haberHaritasiUret(satirlar, kok, simdi = Date.now()) {
 }
 
 async function haritayaPanelHaberleriniEkle(yol, metin, env, origin) {
-  const satirlar = (await env.DB.prepare(
-    "SELECT slug,title,excerpt,published_at,updated_at FROM news WHERE status='published' AND slug<>'' ORDER BY published_at DESC LIMIT 500"
-  ).all()).results || [];
+  // Sitemap requests use the same bounded KV snapshot as article fallback;
+  // crawlers must not create a full-table D1 read on every sitemap fetch.
+  let satirlar=[];
+  const snapshot=await readPublishedNewsSnapshot(env);
+  if(snapshot){
+    satirlar=snapshot.items.map(({slug,title,excerpt,published_at,updated_at})=>({slug,title,excerpt,published_at,updated_at}));
+  }else{
+    try{
+      const result=await env.DB.prepare(
+        "SELECT slug,title,excerpt,published_at,updated_at FROM news WHERE status='published' AND slug<>'' ORDER BY published_at DESC LIMIT 500"
+      ).all();
+      satirlar=Array.isArray(result?.results)?result.results:[];
+    }catch(error){
+      console.warn('[sitemap] using static sitemap only; D1/KV snapshot unavailable:',error?.message||error);
+      return metin;
+    }
+  }
   // Yerelde http gelebilir; haritadaki adres her zaman kanonik https olmali.
   const kok = 'https://' + new URL(origin).host;
   if (yol === '/news-sitemap.xml') return haberHaritasiUret(satirlar, kok);
   const adres = s => `${kok}/haberler/${encodeURIComponent(s)}`;
   // Statik dosyada zaten olan haber ikinci kez eklenmez.
   const eksik = satirlar.filter(r => !metin.includes(`/haberler/${r.slug}<`) && !metin.includes(`/haberler/${encodeURIComponent(r.slug)}<`));
-  if (!eksik.length) return metin;
   const tarih = r => { const d = new Date(r.published_at || r.updated_at || ''); return isNaN(d) ? null : d; };
 
   if (yol === '/sitemap.xml') {
-    const ek = eksik.map(r => {
+    const haberOgeleri = eksik.map(r => {
       const d = tarih(r);
       return `<url><loc>${xmlKac(adres(r.slug))}</loc>${d ? `<lastmod>${d.toISOString().slice(0, 10)}</lastmod>` : ''}<changefreq>weekly</changefreq><priority>0.7</priority></url>`;
-    }).join('\n');
-    return metin.replace('</urlset>', ek + '\n</urlset>');
+    });
+
+    // Temiz kategori sayfalari da kalici ve kanonik URL'lerdir. Statik sitemap
+    // yalnizca haberleri listeledigi icin bu acilis sayfalari ic linklerden
+    // bulunmak zorundaydi; burada ana kategori rotalarini da Google'a sunuyoruz.
+    // Bos ilce rotalari eklenmez: Worker bunlara noindex,follow verir.
+    const kategoriYollari = [
+      '/haberler/balikesir/', '/haberler/turkiye/', '/haberler/dunya/',
+      '/haberler/gundem/', '/haberler/ekonomi/', '/haberler/kultur/',
+      '/haberler/egitim/', '/haberler/saglik/', '/haberler/spor/',
+      '/haberler/teknoloji/', '/haberler/yasam/'
+    ];
+    const kategoriOgeleri = kategoriYollari
+      .filter(yol => !metin.includes(`<loc>${kok}${yol}</loc>`))
+      .map(yol => `<url><loc>${xmlKac(kok + yol)}</loc><changefreq>daily</changefreq><priority>0.7</priority></url>`);
+
+    const ek = [...haberOgeleri, ...kategoriOgeleri].join('\n');
+    return ek ? metin.replace('</urlset>', ek + '\n</urlset>') : metin;
   }
+  if (!eksik.length) return metin;
   // RSS: yeni ogeler kanalin basina, statik ogelerin onune girer.
   const ek = eksik.slice(0, 50).map(r => {
     const d = tarih(r);
@@ -1687,9 +3308,74 @@ function robotsBasligi(pathname) {
     : 'max-image-preview:large, max-snippet:-1, max-video-preview:-1';
 }
 
+const CLEAN_HERO_RELEASE = 'https://github.com/BTmedyajans/Btmedya-db/releases/download/btmedya-ai-hero-200e379/';
+
+const CLEAN_HERO_FILES = new Map([
+  ['/hero-media/giris-filmi-clean-genis.mp4', 'btmedya-ai-hero-desktop.mp4'],
+  ['/hero-media/giris-filmi-clean.mp4', 'btmedya-ai-hero-mobile.mp4'],
+  ['/hero-media/giris-filmi-clean-genis-poster.jpg', 'btmedya-ai-hero-desktop.jpg'],
+  ['/hero-media/giris-filmi-clean-poster.jpg', 'btmedya-ai-hero-mobile.jpg'],
+]);
+
+/* 11 Ekim: Workers Static Assets "Range: bytes=..." isteğine 206 yerine
+   dosyanın tamamını (200) döndürüyor (canlıda ölçüldü). iPhone Safari bayt
+   aralığı desteklemeyen sunucudan video oynatmaz; giriş filmi iOS'ta hiç
+   başlamıyordu, masaüstünde de ileri sarma çalışmıyordu. Videolar
+   wrangler.toml run_worker_first ile buraya gelir; istenen aralık tam
+   yanıttan kesilip 206 olarak verilir. */
+const VIDEO_UZANTI = /\.(?:mp4|webm|m4v|mov)$/i;
+async function aralikYaniti(request, res) {
+  const aralik = request.headers.get('range');
+  if (!res.ok || res.status !== 200 || !aralik) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(aralik.trim());
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  const govde = await res.arrayBuffer();
+  const boy = govde.byteLength;
+  let bas, son;
+  if (m[1] === '') { bas = Math.max(0, boy - Number(m[2])); son = boy - 1; }
+  else { bas = Number(m[1]); son = m[2] === '' ? boy - 1 : Math.min(Number(m[2]), boy - 1); }
+  const h = new Headers(res.headers);
+  h.set('accept-ranges', 'bytes');
+  h.set('cache-control', onbellek(new URL(request.url).pathname));
+  if (bas >= boy || bas > son) {
+    h.set('content-range', `bytes */${boy}`);
+    h.delete('content-length');
+    return new Response(null, { status: 416, headers: h });
+  }
+  h.set('content-range', `bytes ${bas}-${son}/${boy}`);
+  h.set('content-length', String(son - bas + 1));
+  return new Response(request.method === 'HEAD' ? null : govde.slice(bas, son + 1), { status: 206, headers: h });
+}
+
 async function servisEt(request, env) {
   const url = new URL(request.url);
+  const cleanHeroFile = CLEAN_HERO_FILES.get(url.pathname);
+  if (cleanHeroFile && (request.method === 'GET' || request.method === 'HEAD')) {
+    const headers = new Headers();
+    const range = request.headers.get('range');
+    if (range) headers.set('range', range);
+    const upstream = await fetch(CLEAN_HERO_RELEASE + cleanHeroFile, { method: request.method, headers });
+    if (!upstream.ok && upstream.status !== 206) {
+      return new Response('Hero media unavailable', {status: upstream.status || 502});
+    }
+    const out = new Headers(upstream.headers);
+    out.set('cache-control', 'public, max-age=31536000, immutable');
+    out.set('content-disposition', 'inline');
+    out.set('accept-ranges', upstream.headers.get('accept-ranges') || 'bytes');
+    if (cleanHeroFile.endsWith('.mp4')) out.set('content-type', 'video/mp4');
+    else out.set('content-type', 'image/jpeg');
+    return new Response(request.method === 'HEAD' ? null : upstream.body, {status: upstream.status, headers: out});
+  }
   let res = await env.ASSETS.fetch(request);
+  if(url.pathname==='/' && request.method==='GET' && res.status===200 && env.DB){
+    let kapaklar=new Map();
+    try{kapaklar=await uretilmisKapaklar(env)||new Map();}catch(e){console.warn('[homepage] cover inventory unavailable:',e?.message||e);}
+    res = await renderLiveHomepage(res,env,kapaklar);
+  }
+  if (request.method === 'GET' && VIDEO_UZANTI.test(url.pathname)) {
+    const aralik = await aralikYaniti(request, res);
+    if (aralik) return aralik;
+  }
 
   /* Static Assets "/hizmetler" -> "/hizmetler/" ve "/index.html" -> "/"
      duzeltmelerini 307 (gecici) ile yapar. Gecici yonlendirmede Google eski
@@ -1714,16 +3400,29 @@ async function servisEt(request, env) {
 
   const h = new Headers(res.headers);
   for (const [k, v] of Object.entries(guvenlikBasliklari(url.pathname))) h.set(k, v);
+  // Tarayıcı aralık isteyebileceğini bu başlıktan öğrenir (Safari şart koşar).
+  if (VIDEO_UZANTI.test(url.pathname) && res.ok) h.set('accept-ranges', 'bytes');
   // Static Assets bazı HTML yanıtlarında charset parametresini göndermeyebilir.
   // Türkçe karakterlerin tarayıcılar ve crawler'lar tarafından aynı şekilde
   // yorumlanması için HTML yanıtını açıkça UTF-8 ilan et.
   const contentType = h.get('content-type') || '';
   if (contentType.toLowerCase().startsWith('text/html')) {
     h.set('content-type', 'text/html; charset=utf-8');
-    if (res.status === 200) h.set('x-robots-tag', robotsBasligi(url.pathname));
+    if (res.status === 200) {
+      h.set('x-robots-tag', robotsBasligi(url.pathname));
+      h.set('cache-tag', 'btmedya-html');
+    }
   }
   if (!h.has('cache-control') || res.status === 404) h.set('cache-control', onbellek(url.pathname));
   else h.set('cache-control', onbellek(url.pathname));
+
+  // İç operasyon raporu hassas deployment ve güvenlik gözlemleri içerir;
+  // oturum değişiminde tarayıcı/ara önbellekten tekrar gösterilmemelidir.
+  if (url.pathname === '/admin/operasyon-raporu' || url.pathname.startsWith('/admin/operasyon-raporu/')) {
+    h.set('cache-control', 'private, no-store, max-age=0');
+    h.set('pragma', 'no-cache');
+    h.set('x-robots-tag', 'noindex, nofollow');
+  }
 
   if (res.status === 200 && HARITALAR.has(url.pathname) && env.DB) {
     const metin = await res.text();

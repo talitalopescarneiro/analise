@@ -12,6 +12,9 @@
  *   sayfa akarken zipla olusmaz.
  * ===================================================================== */
 
+// Kapak karesinin kaynagi (data/haber-kapak-kaynagi.json); kategori
+// sayfasindaki etiketlerle ayni.
+const KAPAK_TURU = { gercek: 'Gerçek çekim', arsiv: 'Arşiv fotoğrafı', grafik: 'BTMEDYA grafik', ai: 'BTMEDYA AI görseli', harita: 'Harita', temsili: 'Temsili görsel' };
 const esc = s => String(s ?? '')
   .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
   .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
@@ -28,10 +31,25 @@ export function youtubeId(v){
 
 const AYLAR=['Ocak','Şubat','Mart','Nisan','Mayıs','Haziran','Temmuz','Ağustos','Eylül','Ekim','Kasım','Aralık'];
 function trTarih(iso){
-  if(!iso) return '';
-  const d=new Date(iso);
-  if(isNaN(d)) return String(iso);
-  return `${String(d.getUTCDate()).padStart(2,'0')} ${AYLAR[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  const s=String(iso||'').trim();
+  if(!s) return '';
+  // YYYY-MM-DD bir takvim tarihidir; UTC gece yarısı olarak yorumlanıp
+  // Türkiye'de ertesi güne taşınmaması için tarih bileşenlerini koru.
+  const gunOnly=s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  let d;
+  if(gunOnly){
+    d=new Date(Date.UTC(Number(gunOnly[1]),Number(gunOnly[2])-1,Number(gunOnly[3]),12));
+  }else{
+    // Kaynaklar bazen ISO tarih-saat ayırıcısı olarak boşluk kullanıyor.
+    const normalized=s.replace(/^(\d{4}-\d{2}-\d{2})\s+/, '$1T');
+    d=new Date(normalized);
+  }
+  if(isNaN(d)) return s;
+  const parts=new Intl.DateTimeFormat('tr-TR',{
+    timeZone:'Europe/Istanbul',day:'2-digit',month:'long',year:'numeric'
+  }).formatToParts(d);
+  const p=Object.fromEntries(parts.map(x=>[x.type,x.value]));
+  return p.day+' '+p.month+' '+p.year;
 }
 function isoTarih(iso){
   if(!iso) return '';
@@ -49,6 +67,9 @@ function isoTam(iso){
 }
 /* Arama sonucu snippet'i ~160 karakterde kesilir; kesimi kelime sinirinda
    biz yapariz ki cumle ortasindan bolunmesin. Tam metin og ve JSON-LD'de kalir. */
+function temizBaslik(s){
+  return String(s||'').replace(/[<>]+$/,'').replace(/\s+/g,' ').trim();
+}
 function kisaOzet(s, sinir=158){
   const t=String(s||'').replace(/\s+/g,' ').trim();
   if(t.length<=sinir) return t;
@@ -63,25 +84,126 @@ const ldYaz = o => JSON.stringify(o).replace(/</g,'\\u003c');
    icinde tasiyan kanal kartlari; 4:3'e kirpmak basligi iki yandan kesiyordu.
    Govde: bos satirla ayrilmis paragraflar. HTML girilmisse oldugu gibi
    birakilmaz; panelden gelen metin her zaman kacisli yazilir. */
-function govde(body){
+const RICH_ALLOWED_TAGS=new Set(['p','br','strong','b','em','i','u','blockquote','ul','ol','li','h2','h3','h4','figure','figcaption','a','img','table','thead','tbody','tr','th','td','hr','pre','code','sup','sub','small','cite','dl','dt','dd']);
+const RICH_DROP_TAGS=new Set(['script','style','iframe','object','embed','svg','math','form','input','button','textarea','select','option','video','audio','source','template','noscript','base','meta','link']);
+const RICH_VOID_TAGS=new Set(['br','img','hr']);
+function richEscape(value){
+  return String(value??'')
+    .replace(/&(?!(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]+);)/gi,'&amp;')
+    .replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+function richUrl(value){
+  const u=String(value||'').trim();
+  if(!u || /^(?:javascript|vbscript|data):/i.test(u) || u.startsWith('//')) return '';
+  if(/^https?:\/\//i.test(u) || /^mailto:/i.test(u) || (u.startsWith('/') && !u.startsWith('//'))) return u;
+  return '';
+}
+function sanitizeRichHtml(html){
+  const source=String(html||'').replace(/<!--\s*BTMEDYA_RICH_V1\s*-->/gi,'');
+  const tokens=source.match(/<!--[\s\S]*?-->|<![^>]*>|<\/?[a-zA-Z][^>]*>|[^<]+|</g)||[];
+  const stack=[]; const blocked=[];
+  let out='';
+  for(const token of tokens){
+    if(token.startsWith('<!--')||/^<!/i.test(token)) continue;
+    const m=token.match(/^<\s*(\/?)\s*([a-z][a-z0-9-]*)([\s\S]*?)>$/i);
+    if(!m){ if(!blocked.length) out+=richEscape(token); continue; }
+    const closing=Boolean(m[1]),tag=m[2].toLowerCase(),attrs=m[3]||'';
+    if(blocked.length){
+      if(!closing && RICH_DROP_TAGS.has(tag)) blocked.push(tag);
+      else if(closing && blocked[blocked.length-1]===tag) blocked.pop();
+      continue;
+    }
+    if(RICH_DROP_TAGS.has(tag)){ if(!closing) blocked.push(tag); continue; }
+    if(!RICH_ALLOWED_TAGS.has(tag)) continue;
+    if(closing){
+      const index=stack.lastIndexOf(tag);
+      if(index>=0) while(stack.length>index) out+='</'+stack.pop()+'>';
+      continue;
+    }
+    let clean='';
+    const attrRe=/([a-zA-Z][a-zA-Z0-9:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))/g;
+    let a;
+    while((a=attrRe.exec(attrs))){
+      const name=a[1].toLowerCase(),value=a[2]??a[3]??a[4]??'';
+      if(name==='href'&&tag==='a'){
+        const safe=richUrl(value);if(safe)clean+=' href="'+richEscape(safe)+'"';
+      }else if(name==='src'&&tag==='img'){
+        const safe=richUrl(value);if(safe)clean+=' src="'+richEscape(safe)+'"';
+      }else if((name==='alt'||name==='title')&&['a','img','th','td','figure','figcaption'].includes(tag)){
+        clean+=' '+name+'="'+richEscape(value.slice(0,500))+'"';
+      }else if((name==='width'||name==='height')&&tag==='img'){
+        const num=Number(value);if(Number.isInteger(num)&&num>0&&num<=4000)clean+=' '+name+'="'+num+'"';
+      }else if((name==='colspan'||name==='rowspan')&&(tag==='th'||tag==='td')){
+        const num=Number(value);if(Number.isInteger(num)&&num>0&&num<=20)clean+=' '+name+'="'+num+'"';
+      }
+    }
+    if(tag==='a'&&/\bhref=/i.test(clean)&&/^https?:\/\//i.test(clean.replace(/^.*?href="([^"]*)".*$/i,'$1')))clean+=' rel="noopener noreferrer"';
+    if(tag==='img'){
+      if(!/\bsrc="/i.test(clean))continue;
+      clean+=' loading="lazy" decoding="async"';
+    }
+    out+='<'+tag+clean+'>';
+    if(!RICH_VOID_TAGS.has(tag))stack.push(tag);
+  }
+  while(stack.length)out+='</'+stack.pop()+'>';
+  return out;
+}
+function karsilastirmaMetni(value){
+  return String(value||'').replace(/<[^>]*>/g,' ')
+    .replace(/&nbsp;|&#160;/gi,' ')
+    .replace(/&amp;/gi,'&').replace(/&lt;/gi,'<').replace(/&gt;/gi,'>')
+    .replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'")
+    .replace(/\s+/g,' ').trim().toLocaleLowerCase('tr-TR');
+}
+export function govde(body,excerpt=''){
   const t=String(body||'').trim();
-  if(!t) return '';
-  return t.split(/\n{2,}/).map(p=>`<p>${esc(p.trim()).replace(/\n/g,'<br>')}</p>`).join('');
+  if(!t)return '';
+  const lead=karsilastirmaMetni(excerpt);
+  const rich=/<!--\s*BTMEDYA_RICH_V1\s*-->/i.test(t)||/<(?:p|figure|h[2-4]|ul|ol|blockquote|table|img|a)\b/i.test(t);
+  if(rich){
+    let html=t;
+    if(lead){
+      html=html.replace(/<p\b[^>]*>([\s\S]*?)<\/p>/i,(whole,inner)=>
+        karsilastirmaMetni(inner)===lead?'':whole);
+    }
+    return sanitizeRichHtml(html);
+  }
+  const paragraphs=t.split(/\n{2,}/).map(p=>p.trim()).filter(Boolean);
+  if(lead && paragraphs.length && karsilastirmaMetni(paragraphs[0])===lead) paragraphs.shift();
+  return paragraphs.map(p=>'<p>'+esc(p).replace(/\n/g,'<br>')+'</p>').join('');
 }
 
-export function renderNewsPage(n, origin, vlib){
+export function renderNewsPage(n, origin, vlib, related=[]){
   const url=`${origin}/haberler/${encodeURIComponent(n.slug)}`;
+  const baslik=temizBaslik(n.title);
   // Kutuphane kaydi varsa etkin kimlik oradan gelir: video kendi kanalimiza
   // tasindiginda haber kaydina dokunmadan yonlendirme degisir.
   const kaynakVid=youtubeId(n.video_url);
   const vid=(vlib&&(vlib.own_youtube_id||vlib.youtube_id))||kaynakVid;
   const kanal=vlib?(vlib.own_youtube_id?'BTMEDYA':(vlib.source_channel||'')):'';
-  const kapak=n.cover_url || `${origin}/assets/haber-kapak/${encodeURIComponent(n.slug)}.webp`;
-  // Sabah Masası özgün tarihi ISO yazıyor; ham görünmesin.
-  const tarihTr=(/^\d{4}-\d{2}-\d{2}T/.test(String(n.original_date||''))?trTarih(n.original_date):n.original_date)||trTarih(n.published_at);
+  const kapak=String(n.cover_url||'').trim();
+  const coverWidth=Number(n.cover_width||0),coverHeight=Number(n.cover_height||0);
+  const coverIsPublishedMedia=String(kapak).includes('/pub/');
+  const coverSizeAttributes=coverWidth>0&&coverHeight>0
+    ? ` width="${coverWidth}" height="${coverHeight}"`
+    : coverIsPublishedMedia ? '' : ' width="1200" height="675"';
+  const coverImageMeta=coverWidth>0&&coverHeight>0
+    ? `<meta property="og:image:width" content="${coverWidth}"/><meta property="og:image:height" content="${coverHeight}"/>`
+    : coverIsPublishedMedia ? '' : '<meta property="og:image:width" content="1200"/><meta property="og:image:height" content="675"/>';
+  // ISO tarih-saat, boşluklu ISO ve yalnız gün biçimlerini Türkçe göster.
+  // Tanınmayan özgün metinler değiştirilmeden korunur.
+  const hamTarih=String(n.original_date||'').trim();
+  const isoAdayi=/^\d{4}-\d{2}-\d{2}/.test(hamTarih)
+    ? hamTarih.replace(/^(\d{4}-\d{2}-\d{2})\s+/, '$1T')
+    : '';
+  const tarihTr=(isoAdayi?trTarih(isoAdayi):hamTarih)||trTarih(n.published_at);
   const tarihIso=isoTam(n.published_at);
   const guncelIso=isoTam(n.updated_at)||tarihIso;
-  const durumNotu=String(n.archive_note||'');
+  // "Arşiv fotoğrafı" kapak kredisi, haberin kendisini arşiv içerik yapmaz.
+  const durumNotu=String(n.archive_note||'')
+    .replace(/Kapak:\s*ARŞİV FOTOĞRAFI[\s\S]*?(?=SEO değerlendirmesi:|$)/i,'')
+    .replace(/\|\s*Kapak fotoğrafı:[\s\S]*$/i,'');
   const arsiv = /2024|2023|2022/.test(String(n.original_date || '')) ||
     (/arşiv|arsiv|geçmiş|gecmis/i.test(durumNotu) && !/güncel|guncel/i.test(durumNotu));
   const okunma = Math.max(1, Math.ceil(String(n.body || '').trim().split(/\s+/).filter(Boolean).length / 220));
@@ -90,23 +212,34 @@ export function renderNewsPage(n, origin, vlib){
   // hqdefault her zaman vardir, paylasim kapagi bos kalmasin.
   // Paylasim kapagi sirasi: haberin kendi kapagi > video kucuk resmi >
   // o haber icin uretilmis plaka > kurumsal jenerik gorsel.
-  const plaka = `${origin}/assets/haber-kapak/${n.slug}.webp`;
   const mutlak = (y) => !y ? '' : (/^https?:\/\//.test(y) ? y : origin + (y.startsWith('/') ? y : '/' + y));
-  const ogImg = mutlak(kapak) || (vid?`https://i.ytimg.com/vi/${vid}/hqdefault.jpg`:plaka);
+  const ogImg = mutlak(kapak) || (vid?`https://i.ytimg.com/vi/${vid}/hqdefault.jpg`:'');
 
   const ld={
     "@context":"https://schema.org","@type":"NewsArticle",
-    headline:n.title, description:ozet, url,
+    headline:baslik, description:ozet, url,
     ...(tarihIso?{datePublished:tarihIso,dateModified:guncelIso}:{}),
-    author:(n.author&&/buse\s+tuncay/i.test(n.author))?{"@type":"Person",name:n.author,url:`${origin}/portfoy/buse-tuncay/`,sameAs:["https://tr.linkedin.com/in/buse-tuncay-6b217623","https://www.instagram.com/busetuncayy10/","https://www.youtube.com/@BTmedyaAjans"]}:{"@type":"Organization",name:n.author||'BTMEDYA',url:origin,sameAs:["https://www.instagram.com/btmedyajans/","https://www.youtube.com/@BTmedyaAjans","https://www.tiktok.com/@btmedya1010"]},
+    author:(n.author&&/buse\s+tuncay/i.test(n.author))?{"@type":"Person",name:n.author,url:`${origin}/portfoy/buse-tuncay/`,sameAs:["https://tr.linkedin.com/in/buse-tuncay-6b217623","https://www.instagram.com/busetuncayy10/","https://www.youtube.com/@BTmedyaAjans"]}:{"@type":"Organization",name:n.author||'BTMEDYA',url:origin,sameAs:["https://www.instagram.com/btmedyajans/","https://www.youtube.com/@BTmedyaAjans","https://www.tiktok.com/@btmedya1010"],logo:{"@type":"ImageObject",url:`${origin}/assets/logo/btmedya-logo-v6.png`}},
     publisher:{"@type":"Organization",name:"BTMEDYA",url:origin,
       sameAs:["https://www.instagram.com/btmedyajans/","https://www.youtube.com/@BTmedyaAjans","https://www.tiktok.com/@btmedya1010"],
-      logo:{"@type":"ImageObject",url:`${origin}/assets/logo/bt-amblem-256.png`}},
+      logo:{"@type":"ImageObject",url:`${origin}/assets/logo/btmedya-logo-v6.png`}},
     ...(n.category?{articleSection:n.category}:{}),
     ...(ogImg?{image:ogImg}:{}),
     mainEntityOfPage:{"@type":"WebPage","@id":url},
     inLanguage:"tr-TR", wordCount:String(n.body||"").trim().split(/\s+/).filter(Boolean).length
   };
+  const relatedHtml = Array.isArray(related) && related.length
+    ? '<section class="related-news" aria-labelledby="related-news-title"><h2 id="related-news-title">İlgili haberler</h2><div class="related-news-grid">' +
+      related.slice(0,3).map(x => {
+        // Kartta, anasayfadaki gibi kapagin metinsiz "-foto" varyanti; kapak
+        // yoksa kart yazili kalir (kirik gorsel basilmaz).
+        const gorsel = String(x.cover_url || '').replace(/(\/assets\/haber-kapak\/[^/]+)\.webp$/, '$1-foto.webp');
+        const tur = KAPAK_TURU[x.kapak_turu] || (/\/kategori-kapak\//.test(gorsel) ? 'BTMEDYA grafik' : 'Temsili görsel');
+        const resim = gorsel ? '<figure><img src="' + esc(gorsel) + '" alt="' + esc(x.title || '') + '" loading="lazy" decoding="async" width="640" height="360"><span>' + esc(tur) + '</span></figure>' : '';
+        return '<a href="/haberler/' + encodeURIComponent(x.slug || '') + '"' + (resim ? ' class="has-img"' : '') + '>' + resim + '<div><small>' + esc(x.category || 'HABER') + '</small><strong>' + esc(x.title || '') + '</strong></div></a>';
+      }).join('') +
+      '</div></section>'
+    : '';
   const breadcrumbLd={
     "@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[
       {"@type":"ListItem","position":1,"name":"BTMEDYA","item":origin+"/"},
@@ -118,22 +251,33 @@ export function renderNewsPage(n, origin, vlib){
   /* Kapak karesi YouTube'un kendi CDN'inden gelir; oynatici yuklenmez. */
   const videoBlok = vid ? `
 <div class="yt-lite" data-yt="${esc(vid)}">
-  <img src="https://i.ytimg.com/vi/${esc(vid)}/hqdefault.jpg" alt="${esc(n.title)} — video kapağı" loading="lazy" width="480" height="360">
+  <img src="https://i.ytimg.com/vi/${esc(vid)}/hqdefault.jpg" alt="${esc(baslik)} — video kapağı" loading="lazy" width="480" height="360">
   <button type="button" class="yt-play" aria-label="Videoyu oynat">▶</button>
   <noscript><a href="https://www.youtube.com/watch?v=${esc(vid)}" target="_blank" rel="noopener">Videoyu YouTube'da izleyin ↗</a></noscript>
 </div>
 ${kanal?`<p class="video-credit">Video ${esc(kanal)} kanalında yayında. <a href="https://www.youtube.com/watch?v=${esc(vid)}" target="_blank" rel="noopener">YouTube'da aç ↗</a></p>`:''}` : '';
 
+  const coverCredit=String(n.cover_credit||'').trim();
+  const coverKind=String(n.kapak_turu||'');
+  const kapakAciklama=coverCredit
+    ? coverCredit
+    : coverKind==='ai'
+      ? 'Temsili editoryal görsel · BTMEDYA AI tarafından üretildi'
+      : coverKind==='gercek'
+        ? 'Kaynak haber fotoğrafı · açık lisanslı görsel'
+        : coverKind==='grafik'
+          ? 'BTMEDYA özgün editoryal grafik · gerçek fotoğraf değildir'
+          : 'BTMEDYA · Haber: '+String(n.author||'BTMEDYA');
   const kapakBlok = kapak ? `
 <figure class="article-cover-wrap">
-  <img class="article-cover" src="${esc(kapak)}" alt="${esc(n.title)}" loading="eager" decoding="async" width="1200" height="675">
-  <figcaption>BTMEDYA · Haber: ${esc(n.author||"BTMEDYA")}</figcaption>
-</figure>` : '';
+  <img class="article-cover" src="${esc(kapak)}" alt="${esc(baslik)}" loading="eager" decoding="async" ${coverSizeAttributes}>
+  <figcaption>${esc(kapakAciklama)}</figcaption>
+</figure>` : '<div class="article-cover-missing" role="note"><strong>Kapak görseli editoryal kontrolde.</strong><span>Bu haber için doğrulanmış bir görsel bulunana kadar yanlış fotoğraf gösterilmeyecek.</span></div>';
 
   // Videolu haberler icin VideoObject: Google video aramasinda gorunur olur.
   const videoLd = vid ? {
     "@context":"https://schema.org","@type":"VideoObject",
-    name:n.title, description:ozet,
+    name:baslik, description:ozet,
     thumbnailUrl:[`https://i.ytimg.com/vi/${vid}/hqdefault.jpg`],
     ...(tarihIso?{uploadDate:tarihIso}:{}),
     embedUrl:`https://www.youtube-nocookie.com/embed/${vid}`,
@@ -148,7 +292,7 @@ ${kanal?`<p class="video-credit">Video ${esc(kanal)} kanalında yayında. <a hre
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <meta name="theme-color" content="#02070d"/>
-<title>${esc(n.title)} — BTMEDYA Haber</title>
+<title>${esc(baslik.length>55?baslik:`${baslik} — BTMEDYA Haber`)}</title>
 <meta name="description" content="${esc(kisaOzet(ozet))}"/>
 <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1"/>
 <link rel="canonical" href="${esc(url)}"/>
@@ -160,26 +304,25 @@ ${kanal?`<p class="video-credit">Video ${esc(kanal)} kanalında yayında. <a hre
 ${tarihIso?`<meta property="article:published_time" content="${esc(tarihIso)}"/>
 <meta property="article:modified_time" content="${esc(guncelIso)}"/>`:''}
 ${n.category?`<meta property="article:section" content="${esc(n.category)}"/>`:''}
-<meta property="og:title" content="${esc(n.title)}"/>
+<meta property="og:title" content="${esc(baslik)}"/>
 <meta property="og:description" content="${esc(ozet)}"/>
 <meta property="og:url" content="${esc(url)}"/>
 <meta property="og:image" content="${esc(ogImg)}"/>
-<meta property="og:image:width" content="1200"/>
-<meta property="og:image:height" content="675"/>
-<meta property="og:image:alt" content="${esc(n.title)}"/>
+${coverImageMeta}
+<meta property="og:image:alt" content="${esc(baslik)}"/>
 <meta name="twitter:card" content="summary_large_image"/>
-<meta name="twitter:title" content="${esc(n.title)}"/>
+<meta name="twitter:title" content="${esc(baslik)}"/>
 <meta name="twitter:description" content="${esc(kisaOzet(ozet))}"/>
 <meta name="twitter:image" content="${esc(ogImg)}"/>
-<meta name="twitter:image:alt" content="${esc(n.title)}"/>
+<meta name="twitter:image:alt" content="${esc(baslik)}"/>
 <meta name="twitter:url" content="${esc(url)}"/>
 <link rel="preload" href="/assets/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/assets/fonts/space-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/assets/fonts/bricolage-latin-ext.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/assets/fonts/fonts.css">
-<link rel="icon" href="/assets/favicon.png" type="image/png"/>
+<link rel="icon" href="/assets/favicon-v5.png" type="image/png"/>
 <link rel="manifest" href="/site.webmanifest"/>
-<link rel="stylesheet" href="/styles.css"/><style>.article-page{max-width:920px;margin:auto;padding:56px 20px 90px}.article-page h1{font-family:"Bricolage Grotesque","Space Grotesk",sans-serif;font-size:clamp(2.7rem,7vw,6.5rem);line-height:.92;letter-spacing:-.065em;margin:14px 0 22px}.article-eyebrow{color:#ff6d64;font-size:.72rem;font-weight:800;letter-spacing:.15em;text-transform:uppercase}.article-meta{display:flex;flex-wrap:wrap;gap:12px;color:#8e99a8;font-size:.82rem;margin-bottom:18px}.article-meta span:first-child{color:#dce3ec}.article-lead{font-size:1.18rem;line-height:1.7;color:#c6ced8;border-left:3px solid #ff4038;padding-left:18px;margin:28px 0}.article-cover-wrap{margin:28px 0}.article-cover{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;object-position:50% 26%;border-radius:14px;margin:0}.article-cover-wrap figcaption{color:#7e8b9a;font:11px "Manrope",sans-serif;letter-spacing:.06em;margin-top:9px}.article-body{max-width:760px;margin:34px auto}.article-body p{font-size:1.08rem;line-height:1.85;color:#d1d8e1;margin:0 0 1.3em}.article-tools{display:flex;flex-wrap:wrap;gap:9px;margin:24px 0;border-top:1px solid #ffffff18;border-bottom:1px solid #ffffff18;padding:14px 0}.article-tools a{color:#dfe7ef;text-decoration:none;border:1px solid #ffffff18;padding:8px 11px;border-radius:999px;font-size:.75rem}.archive-badge{display:inline-block;color:#ffb0ab;border:1px solid #ff403833;border-radius:999px;padding:6px 10px;font-size:.68rem;font-weight:800;letter-spacing:.08em}.yt-lite{position:relative;aspect-ratio:16/9;overflow:hidden;border-radius:14px;background:#080b10;margin:28px 0;cursor:pointer}.yt-lite img{width:100%;height:100%;object-fit:cover}.yt-lite:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent,#05070aaa)}.yt-play{position:absolute;z-index:2;left:50%;top:50%;transform:translate(-50%,-50%);width:64px;height:64px;border-radius:50%;border:1px solid #ffffff66;background:#05070acc;color:#fff;font-size:1.35rem}.article-byline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.video-credit{color:#91a2b2;font:12px "Manrope",sans-serif;line-height:1.6;margin:8px 0 18px}.article-body,.article-lead{font-family:"Manrope",sans-serif}.article-body p{font-family:"Manrope",sans-serif}</style>
+<link rel="stylesheet" href="/styles.css"/><style>.teklif-cta{margin:40px 0 8px;padding:20px 22px;border:1px solid #2a2a2a;border-left:3px solid #d9ff3f;background:#0d0d0d}.teklif-cta span{display:block;font-size:11px;letter-spacing:.14em;opacity:.65;margin-bottom:8px}.teklif-cta p{margin:0 0 14px;font-size:16px;line-height:1.5}.teklif-cta a{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;background:#d9ff3f;color:#050505;font-weight:800;text-decoration:none}.article-page{max-width:920px;margin:auto;padding:56px 20px 90px}.article-page h1{font-family:"Bricolage Grotesque","Space Grotesk",sans-serif;font-size:clamp(2.7rem,7vw,6.5rem);line-height:.92;letter-spacing:-.065em;margin:14px 0 22px}.article-eyebrow{color:#ff6d64;font-size:.72rem;font-weight:800;letter-spacing:.15em;text-transform:uppercase}.article-meta{display:flex;flex-wrap:wrap;gap:12px;color:#8e99a8;font-size:.82rem;margin-bottom:18px}.article-meta span:first-child{color:#dce3ec}.article-lead{font-size:1.18rem;line-height:1.7;color:#c6ced8;border-left:3px solid #ff4038;padding-left:18px;margin:28px 0}.article-cover-wrap{margin:28px 0}.article-cover-missing{display:grid;gap:7px;align-content:center;min-height:120px;margin:28px 0;padding:20px;border:1px dashed #ffffff30;border-radius:12px;background:#ffffff05;color:#dce3ec}.article-cover-missing strong{font:800 .88rem "Manrope",sans-serif}.article-cover-missing span{color:#8e99a8;font:500 .78rem/1.55 "Manrope",sans-serif}.article-cover{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;object-position:50% 26%;border-radius:14px;margin:0}.article-cover-wrap figcaption{color:#7e8b9a;font:11px "Manrope",sans-serif;letter-spacing:.06em;margin-top:9px}.article-body{max-width:760px;margin:34px auto}.article-body p{font-size:1.08rem;line-height:1.85;color:#d1d8e1;margin:0 0 1.3em}.article-tools{display:flex;flex-wrap:wrap;gap:9px;margin:24px 0;border-top:1px solid #ffffff18;border-bottom:1px solid #ffffff18;padding:14px 0}.article-tools a{color:#dfe7ef;text-decoration:none;border:1px solid #ffffff18;padding:8px 11px;border-radius:999px;font-size:.75rem}.archive-badge{display:inline-block;color:#ffb0ab;border:1px solid #ff403833;border-radius:999px;padding:6px 10px;font-size:.68rem;font-weight:800;letter-spacing:.08em}.yt-lite{position:relative;aspect-ratio:16/9;overflow:hidden;border-radius:14px;background:#080b10;margin:28px 0;cursor:pointer}.yt-lite img{width:100%;height:100%;object-fit:cover}.yt-lite:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent,#05070aaa)}.yt-play{position:absolute;z-index:2;left:50%;top:50%;transform:translate(-50%,-50%);width:64px;height:64px;border-radius:50%;border:1px solid #ffffff66;background:#05070acc;color:#fff;font-size:1.35rem}.article-byline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.video-credit{color:#91a2b2;font:12px "Manrope",sans-serif;line-height:1.6;margin:8px 0 18px}.article-body,.article-lead{font-family:"Manrope",sans-serif}.article-body p{font-family:"Manrope",sans-serif}.related-news{margin:44px auto 0;max-width:760px;border-top:1px solid #ffffff18;padding-top:24px}.related-news h2{font:800 .72rem "Manrope",sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#8e99a8;margin:0 0 12px}.related-news-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.related-news a{display:block;padding:14px;border:1px solid #ffffff12;border-radius:12px;color:#e9eef5;text-decoration:none;background:#ffffff04}.related-news a:hover,.related-news a:focus-visible{border-color:#ffffff30;background:#ffffff08}.related-news small{display:block;color:#ff8179;font:700 .62rem "Manrope",sans-serif;letter-spacing:.1em;text-transform:uppercase;margin-bottom:7px}.related-news strong{display:block;font:700 .88rem/1.3 "Manrope",sans-serif}.related-news a.has-img{padding:0;overflow:hidden;display:flex;flex-direction:column}.related-news a.has-img>div{padding:12px 14px 14px}.related-news figure{position:relative;margin:0;background:#080b10}.related-news figure img{display:block;width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;object-position:50% 62%;transition:transform .5s ease}.related-news figure img[src*="/kategori-kapak/"]{object-position:0 100%}.related-news a.has-img:hover img,.related-news a.has-img:focus-visible img{transform:scale(1.04)}.related-news figure span{position:absolute;left:8px;top:8px;background:#05070acc;color:#dfe7ef;font:700 .58rem "Manrope",sans-serif;letter-spacing:.08em;text-transform:uppercase;padding:4px 7px;border-radius:999px}@media(prefers-reduced-motion:reduce){.related-news figure img{transition:none}}@media(max-width:680px){.related-news-grid{grid-template-columns:1fr}.related-news a{padding:13px}.related-news a.has-img{flex-direction:row;align-items:stretch;padding:0}.related-news a.has-img figure{flex:0 0 42%}.related-news a.has-img figure img{height:100%;min-height:96px}.related-news a.has-img>div{padding:11px 12px;align-self:center}.related-news figure span{left:6px;top:6px;font-size:.5rem;padding:3px 6px}}@media(max-width:680px){.article-page{padding:30px 15px 64px}.article-page h1{font-size:clamp(2rem,8.8vw,3.2rem);line-height:1.02;letter-spacing:-.045em;overflow-wrap:anywhere}.article-eyebrow{font-size:.66rem;letter-spacing:.12em}.article-meta{gap:8px 12px;font-size:.75rem}.article-lead{font-size:1.02rem;line-height:1.65;padding-left:14px;margin:22px 0}.article-cover-wrap{margin:22px 0}.article-cover-missing{min-height:96px;margin:22px 0;padding:16px}.article-cover{border-radius:10px}.article-body{width:100%;margin:24px auto}.article-body p{font-size:1rem;line-height:1.8}.article-tools{gap:8px}.article-tools a{display:inline-flex;align-items:center;min-height:44px;padding:8px 12px}.yt-play{width:56px;height:56px}}</style>
 <script type="application/ld+json">
 ${ldYaz(ld)}
 </script>
@@ -189,12 +332,26 @@ ${ldYaz(breadcrumbLd)}
 ${videoLd?`<script type="application/ld+json">
 ${ldYaz(videoLd)}
 </script>`:''}
+<link rel="stylesheet" href="/mobil-tipografi.css?v=20261006-1">
+<link rel="stylesheet" href="/kategori-menu.css?v=20261011-v4c">
+<link rel="stylesheet" href="/tipografi-v2.css?v=20261006-1">
+<script src="/kategori-menu.js?v=20261011-v4c" defer></script>
+<script>
+document.addEventListener('error',function(event){
+  var img=event.target;
+  if(!img||img.tagName!=='IMG'||!String(img.getAttribute('src')||'').includes('/gorsel/otomasyon/'))return;
+  if(img.dataset.neutralFallback==='1')return;
+  img.dataset.neutralFallback='1';img.src='/assets/paylasim/haberler.webp';img.alt='BTMEDYA genel haber görseli — temsili';
+  var figure=img.closest('figure');
+  if(figure){var caption=figure.querySelector('figcaption');if(caption)caption.textContent='BTMEDYA · Genel haber görseli (temsili)';var badge=figure.querySelector('span');if(badge)badge.textContent='Temsili görsel';}
+},true);
+</script>
 </head>
 <body>
 <a class="skip-link" href="#main">İçeriğe geç</a>
 <div class="noise" aria-hidden="true"></div>
 <header class="topbar">
-  <a class="brand" href="/" aria-label="BTMEDYA ana sayfa"><img class="brand-logo" src="/assets/logo/btmedya-logo-baslik.webp" alt="" width="154" height="37" decoding="async">
+  <a class="brand" href="/" aria-label="BTMEDYA ana sayfa"><img class="brand-logo" src="/assets/logo/btmedya-logo-v6-baslik.webp" alt="BTMEDYA" width="176" height="32" decoding="async">
   </a>
   <button class="menu-toggle" type="button" aria-label="Menüyü aç" aria-expanded="false" aria-controls="anaMenu">☰</button>
   <a class="quote" href="/haberler/">HABER ARŞİVİ ↗</a>
@@ -233,16 +390,17 @@ ${n.category?`<p class="article-eyebrow">${esc(vid?'VİDEO HABER · '+n.category
 </div>${arsiv?`<span class="archive-badge">ARŞİV · GEÇMİŞ İÇERİK</span>`:''}</div>
 ${videoBlok}${kapakBlok}
 <div class="article-tools"><a href="https://wa.me/?text=${encodeURIComponent(n.title+" "+url)}" target="_blank" rel="noopener">WhatsApp ↗</a><a href="https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(url)}" target="_blank" rel="noopener">Facebook ↗</a><a href="https://twitter.com/intent/tweet?url=${encodeURIComponent(url)}&text=${encodeURIComponent(n.title)}" target="_blank" rel="noopener">X ↗</a></div>${ozet?`<p class="article-lead">${esc(ozet)}</p>`:""}<div class="article-body">
-${govde(n.body)}
+${govde(n.body,n.excerpt)}
 </div>
 ${(n.archive_note||n.source_url)?`<div class="article-note">${esc(n.archive_note||'')}${
   n.source_url?`<p class="article-source">Kaynak: <a href="${esc(n.source_url)}" target="_blank" rel="noopener nofollow">${esc(n.source_url)}</a></p>`:''
 }</div>`:''}
-</article>
+<aside class="teklif-cta" aria-label="BTMEDYA hizmeti"><span>BTMEDYA HİZMETİ · HABERDEN AYRIDIR</span><p>Kurumunuz ya da markanız için haber, röportaj ve kısa video üretiyoruz.</p><a href="/teklif-al/?hizmet=${encodeURIComponent('Haber / röportaj')}&amp;kaynak=${encodeURIComponent('/haberler/'+(n.slug||''))}">Teklif al ↗</a></aside>
+${relatedHtml}</article>
 </main>
 <footer class="final-footer">
   <div class="footer-brand">
-    <img class="footer-logo" src="/assets/logo/btmedya-logo-imza.webp" alt="BTMEDYA — Hikâyeleri yaşatıyoruz" width="231" height="55" loading="lazy" decoding="async">
+    <img class="footer-logo" src="/assets/logo/btmedya-logo-v6-baslik.webp" alt="BTMEDYA — Hikâyeleri yaşatıyoruz" width="264" height="48" loading="lazy" decoding="async">
     <div><span>Balıkesir · Haber, prodüksiyon, yapay zekâ</span></div>
   </div>
   <div class="footer-contact"><a href="/iletisim/">İletişim</a><a href="/hakkimizda/">Hakkımızda</a></div>
@@ -280,7 +438,11 @@ document.querySelectorAll('.yt-lite').forEach(function(el){
     el.replaceChildren(f);
   });
 });
+/* R2'de bulunamayan eski otomasyon görsellerinde gerçek fotoğraf yerine
+   açıkça temsili olduğu belirtilen nötr BTMEDYA haber görselini göster. */
+
 </script>
-</body>
+<script src="/editorial-cover-system.js?v=20261004-1" defer></script>
+<script src="/olcum.js?v=20261003-2" defer></script><script src="/yonetim-cubugu.js?v=20261011-1" defer></script></body>
 </html>`;
 }

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>BTMEDYA · Kaynak Masası</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0d10;--panel:#12161b;--line:#252b33;--muted:#98a2ae;--text:#f4f6f8;--accent:#e31d2f;--ok:#55c878;--warn:#e5b453}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Inter,system-ui,-apple-system,Segoe UI,sans-serif}
+a{color:inherit}.wrap{max-width:1400px;margin:0 auto;padding:28px 18px 60px}.top{display:flex;justify-content:space-between;gap:18px;align-items:flex-start;border-bottom:1px solid var(--line);padding-bottom:18px}.eyebrow{color:var(--accent);font-size:11px;font-weight:800;letter-spacing:.18em}.top h1{margin:.3rem 0 .2rem;font-size:32px}.top p{margin:0;color:var(--muted);max-width:850px}.actions{display:flex;gap:8px;flex-wrap:wrap}.btn{border:1px solid var(--line);background:#171c22;color:var(--text);padding:9px 12px;border-radius:8px;text-decoration:none;cursor:pointer}.btn.primary{background:var(--accent);border-color:var(--accent)}.btn.ok{border-color:#2e6f46}.btn.warn{border-color:#795e26}
+.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:18px 0}.stat{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}.stat b{display:block;font-size:25px}.stat small{color:var(--muted)}
+.grid{display:grid;grid-template-columns:1.6fr .9fr;gap:14px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}.panel h2{font-size:15px;margin:0 0 12px}.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.input,.select{background:#0e1216;color:var(--text);border:1px solid var(--line);padding:10px;border-radius:8px;min-width:0}.input.q{flex:1}.select{min-width:150px}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;border-top:1px solid var(--line);padding:10px 8px}th{font-size:11px;text-transform:uppercase;color:var(--muted);letter-spacing:.08em}.source{display:flex;gap:8px;flex-direction:column}.source strong{font-size:13px}.source a{color:#c8d0da;overflow-wrap:anywhere}.tag{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:999px;padding:3px 7px;margin-right:4px;font-size:10px;color:#d7dde4}.tag.ok{border-color:#2e6f46;color:#80dd9e}.tag.warn{border-color:#795e26;color:#edc96e}.tag.red{border-color:#7c2631;color:#ff99a3}.muted{color:var(--muted)}.notice{padding:11px;border:1px solid var(--line);border-radius:8px;color:var(--muted);margin-bottom:12px}.form{display:grid;grid-template-columns:1fr 1fr;gap:9px}.form label{display:flex;flex-direction:column;gap:5px;color:var(--muted);font-size:12px}.form .wide{grid-column:1/-1}.form input,.form select,.form textarea{background:#0e1216;color:var(--text);border:1px solid var(--line);padding:10px;border-radius:8px;font:inherit}.form textarea{min-height:85px;resize:vertical}.dev{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--line)}.dev:first-child{border-top:0}.dev b{font-size:12px}.dev span{color:var(--muted);font-size:12px;text-align:right}.empty{padding:22px;text-align:center;color:var(--muted)}.statusline{min-height:20px;color:var(--muted);margin-top:8px}@media(max-width:950px){.stats{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:1fr}.top{flex-direction:column}.form{grid-template-columns:1fr}}@media(max-width:560px){.wrap{padding:18px 12px 40px}.top h1{font-size:26px}.stats{grid-template-columns:1fr 1fr}.actions{width:100%}.btn{flex:1;text-align:center}.panel{padding:12px;overflow:auto}table{min-width:760px}}
+</style>
+<link rel="stylesheet" href="/admin/admin-menu.css?v=20261007-3"></head>
+<body>
+<main class="wrap">
+<header class="top">
+  <div><div class="eyebrow">BTMEDYA / ADMIN / EDITORYAL KAYNAK SİSTEMİ</div><h1>Kaynak Masası</h1><p>Kaynak keşfi, güven seviyesi, editoryal doğrulama ve kaynak → haber → sosyal içerik ilişkisini kalıcı olarak yönetir.</p></div>
+  <div class="actions"><a class="btn" href="/admin/agency-os/">Süpervizör</a><a class="btn" href="/admin/editor/">Haber Editörü</a><button class="btn primary" id="scan">Kaynakları tara</button></div>
+</header>
+
+<section class="stats" aria-label="Kaynak özeti">
+  <div class="stat"><b id="cTotal">—</b><small>Toplam kaynak</small></div>
+  <div class="stat"><b id="cActive">—</b><small>Doğrulanmış</small></div>
+  <div class="stat"><b id="cReview">—</b><small>İnceleme bekliyor</small></div>
+  <div class="stat"><b id="cBlocked">—</b><small>Engelli</small></div>
+  <div class="stat"><b id="cSources">—</b><small>Kaynak katmanı</small></div>
+</section>
+
+<div class="grid">
+  <section class="panel">
+    <h2>Kalıcı kaynak kayıtları</h2>
+    <div class="bar">
+      <input id="q" class="input q" placeholder="Kaynak, yayıncı, konu, ilçe ara…">
+      <select id="tier" class="select"><option value="">Tüm katmanlar</option><option value="official">Resmî</option><option value="publisher">Yayıncı</option><option value="open-data">Açık veri</option><option value="open-license-media">Açık lisans medya</option><option value="archive">Arşiv</option><option value="discovery">Keşif</option><option value="competitor">Rakip/keşif</option><option value="btmedya">BTMEDYA</option></select>
+      <select id="status" class="select"><option value="">Tüm durumlar</option><option value="active">Doğrulanmış</option><option value="review">İnceleme</option><option value="blocked">Engelli</option></select>
+      <button class="btn" id="refresh">Yenile</button>
+    </div>
+    <div id="sourceWrap"><div class="empty">Kaynaklar yükleniyor…</div></div>
+    <div class="statusline" id="statusLine"></div>
+  </section>
+
+  <aside>
+    <section class="panel">
+      <h2>Yeni kaynak / güvenli kayıt</h2>
+      <div class="notice">Kaynak burada yalnızca kaydedilir. “Doğrulanmış” durumu editör kararıdır; otomatik keşif kaynağı kendiliğinden güvenilir sayılmaz.</div>
+      <form class="form" id="sourceForm">
+        <label class="wide">URL<input name="url" type="url" required placeholder="https://…"></label>
+        <label>Yayıncı<input name="publisher" placeholder="Kurum / yayıncı"></label>
+        <label>Katman<select name="tier"><option value="official">Resmî</option><option value="publisher">Yayıncı</option><option value="discovery" selected>Keşif</option><option value="archive">Arşiv</option><option value="open-data">Açık veri</option><option value="open-license-media">Açık lisans medya</option><option value="competitor">Rakip/keşif</option><option value="btmedya">BTMEDYA</option></select></label>
+        <label>Kategori<input name="category" placeholder="Balıkesir · Ekonomi · Teknoloji…"></label>
+        <label>İlçe<input name="district" placeholder="Bandırma, Karesi…"></label>
+        <label>Güven puanı<input name="trust_score" type="number" min="0" max="100" placeholder="Otomatik"></label>
+        <label class="wide">Lisans / kullanım notu<input name="license_note" placeholder="Açık veri, açık lisans, kullanım koşulu…"></label>
+        <label class="wide">Editör notu<textarea name="notes" placeholder="Neden önemli, ne için kullanılır, ne doğrulanmalı?"></textarea></label>
+        <div class="wide"><button class="btn primary" type="submit">Kaynağı kaydet</button></div>
+      </form>
+    </section>
+
+    <section class="panel" style="margin-top:14px">
+      <h2>Gelişim havuzu</h2>
+      <div class="dev"><b>Ana sayfa akışı</b><span>D1 canlı haber → tekilleştirilmiş 500 kayıt</span></div>
+      <div class="dev"><b>Provenance</b><span>Kaynak → haber → sosyal ilişki kaydı</span></div>
+      <div class="dev"><b>Sosyal kuyruk</b><span>Kalıcı parmak izi ile tekrar engeli</span></div>
+      <div class="dev"><b>Metricool</b><span>Yalnız doğrulanmış ağlar otomatik yayına girebilir</span></div>
+      <div class="dev"><b>Search Console</b><span>API yetkisi dışarıdan tamamlanınca otomatik rapor</span></div>
+      <div class="dev"><b>Portföy</b><span>Düğün/etkinlik niyeti mevcut gerçek işlerden çıkarılır</span></div>
+    </section>
+  </aside>
+</div>
+</main>
+<script src="/admin/admin-menu.js?v=20261007-3" defer></script>
+<script>
+(()=>{'use strict';
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const labelTier=x=>({official:'RESMÎ',publisher:'YAYINCI',discovery:'KEŞİF',competitor:'RAKİP',archive:'ARŞİV','open-data':'AÇIK VERİ','open-license-media':'AÇIK LİSANS',btmedya:'BTMEDYA',other:'DİĞER'}[x]||x);
+const labelStatus=x=>({active:'DOĞRULANDI',review:'İNCELEME',blocked:'ENGELLİ'}[x]||x);
+async function api(url,opt){const r=await fetch(url,{credentials:'same-origin',headers:{accept:'application/json',...(opt?.headers||{})},...opt});const t=await r.text();let d={};try{d=JSON.parse(t)}catch{}if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
+function row(x){
+ const statusClass=x.status==='active'?'ok':x.status==='blocked'?'red':'warn';
+ const actions=x.status==='active'
+  ? '<button class="btn" data-act="review" data-id="'+esc(x.id)+'">İncelemeye al</button>'
+  : '<button class="btn ok" data-act="active" data-id="'+esc(x.id)+'">Doğrula</button>';
+ return '<tr><td><div class="source"><strong>'+esc(x.publisher||x.host||'Kaynak')+'</strong><a href="'+esc(x.url)+'" target="_blank" rel="noopener nofollow">'+esc(x.url)+'</a><span class="muted">'+esc(x.category||'')+(x.district?' · '+esc(x.district):'')+'</span></div></td><td><span class="tag">'+esc(labelTier(x.tier))+'</span><span class="tag '+statusClass+'">'+esc(labelStatus(x.status))+'</span></td><td><b>'+Number(x.trust_score||0)+'</b>/100</td><td>'+Number(x.seen_count||0)+' <span class="muted">görülme</span><br>'+Number(x.link_count||0)+' <span class="muted">bağlantı</span></td><td><div class="actions">'+actions+' <button class="btn warn" data-act="block" data-id="'+esc(x.id)+'">Engelle</button></div></td></tr>';
+}
+async function load(){
+ $('#statusLine').textContent='Kaynak kayıtları okunuyor…';
+ try{
+  const p=new URLSearchParams(); if($('#q').value.trim())p.set('q',$('#q').value.trim()); if($('#tier').value)p.set('tier',$('#tier').value); if($('#status').value)p.set('status',$('#status').value); p.set('limit','120');
+  const d=await api('/api/admin/sources?'+p.toString());
+  const c=d.counts||{}; $('#cTotal').textContent=c.total??0; $('#cActive').textContent=c.active??0; $('#cReview').textContent=c.review??0; $('#cBlocked').textContent=c.blocked??0; $('#cSources').textContent=(d.summary?.byTier||[]).length;
+  const items=d.items||[];
+  $('#sourceWrap').innerHTML=items.length?'<div style="overflow:auto"><table><thead><tr><th>Kaynak</th><th>Katman / durum</th><th>Güven</th><th>İz</th><th>İşlem</th></tr></thead><tbody>'+items.map(row).join('')+'</tbody></table></div>':'<div class="empty">Kayıt bulunamadı. “Kaynakları tara” ile keşif motorunu çalıştırın.</div>';
+  $('#statusLine').textContent=items.length+' kaynak gösteriliyor · '+new Date().toLocaleTimeString('tr-TR');
+ }catch(e){$('#statusLine').textContent=e.message;$('#sourceWrap').innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
+}
+async function scan(){
+ $('#scan').disabled=true;$('#scan').textContent='Taranıyor…';$('#statusLine').textContent='Kaynak motoru çalışıyor…';
+ try{const d=await api('/api/admin/news-intelligence',{method:'POST',headers:{'content-type':'application/json'},body:'{"limit":16}'});$('#statusLine').textContent='Tarama: '+Number(d.scanned||0)+' öğe · '+Number(d.added||0)+' kayıt · '+Number(d.hot||0)+' sıcak aday.';await load()}catch(e){$('#statusLine').textContent=e.message}finally{$('#scan').disabled=false;$('#scan').textContent='Kaynakları tara'}
+}
+async function setStatus(id,status){
+ try{await api('/api/admin/sources/'+encodeURIComponent(id),{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({status})});await load()}catch(e){$('#statusLine').textContent=e.message}
+}
+$('#refresh').onclick=load;$('#scan').onclick=scan;['#q','#tier','#status'].forEach(s=>$(s).addEventListener('change',load));$('#q').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();load()}});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(b){const s=b.dataset.act==='block'?'blocked':b.dataset.act==='active'?'active':'review';setStatus(b.dataset.id,s)}});
+$('#sourceForm').addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(e.currentTarget);const body=Object.fromEntries(f.entries());if(!body.trust_score)delete body.trust_score;try{await api('/api/admin/sources',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});e.currentTarget.reset();$('#statusLine').textContent='Kaynak kaydedildi.';await load()}catch(err){$('#statusLine').textContent=err.message}});
+load();
+})();
+</script>
+</body></html>

@@ -13,7 +13,13 @@ const DB = { prepare: sql => ({ bind: (...a) => ({
   first: async () => haberler.find(h => h.slug === a[0]) || null,
   all: async () => ({ results: haberler.slice(0, a[0]) })
 }) }) };
-const ASSETS = { fetch: async req => new URL(req.url).pathname === '/llms.txt' ? new Response('# BTMEDYA\n\n> Statik giriş.') : new Response('yok', { status: 404 }) };
+const statikler = [{ slug: 'yalniz-depoda', title: 'Yalnız depoda duran haber', excerpt: 'Özet.', body: ['İlk paragraf.', 'İkinci paragraf.'], category: 'Yerel', published_at: '2026-09-24T00:00:00+03:00', source_url: 'https://balikesir.bel.tr/x' }];
+const ASSETS = { fetch: async req => {
+  const yol = new URL(req.url).pathname;
+  if (yol === '/llms.txt') return new Response('# BTMEDYA\n\n> Statik giriş.');
+  if (yol === '/data/haberler.json') return new Response(JSON.stringify(statikler));
+  return new Response('yok', { status: 404 });
+} };
 const env = { DB, ASSETS };
 const iste = async (yol, method = 'GET') => A.aiGorunurluk(new Request('https://btmedya.com.tr' + yol, { method }), env, new URL('https://btmedya.com.tr' + yol));
 
@@ -21,6 +27,18 @@ const iste = async (yol, method = 'GET') => A.aiGorunurluk(new Request('https://
 assert.equal(await iste('/haberler/toki-46-ilde-383-arsa'), null);
 assert.equal(await iste('/'), null);
 assert.equal(await iste('/haberler/olmayan.md'), null, 'yayında olmayan haber statik/404 yoluna düşmeli');
+
+// D1'de olmayıp depodaki haberler.json'da duran haberin .md ve .jsonld'si de
+// verilir (HTML sayfası bu dosyadan çizildiği için bağlantı 404 olmamalı).
+{
+  const md = await iste('/haberler/yalniz-depoda.md');
+  assert.ok(md, 'statik haberin Markdown hâli dönmeli');
+  const mt = await md.text();
+  assert.ok(mt.startsWith('# Yalnız depoda duran haber'));
+  assert.ok(mt.includes('İkinci paragraf.'));
+  const ld = await iste('/haberler/yalniz-depoda.jsonld');
+  assert.equal(JSON.parse(await ld.text()).headline, 'Yalnız depoda duran haber');
+}
 
 // llms.txt: statik giriş korunur, haberler .md bağlantısıyla listelenir.
 let r = await iste('/llms.txt');
@@ -70,12 +88,17 @@ assert.equal(await r.text(), '');
 const bozuk = { DB: { prepare: () => { throw new Error('D1 yok'); } } };
 assert.equal(await A.aiGorunurluk(new Request('https://btmedya.com.tr/llms.txt'), bozuk, new URL('https://btmedya.com.tr/llms.txt')), null);
 
-// robots.txt: her ajan grubu yasak yolları ve içerik sinyalini tekrarlar.
-// Belirli bir User-agent grubu "*" grubunu geçersiz kıldığı için tekrar zorunlu.
-const gruplar = readFileSync('public/robots.txt', 'utf8').split(/\n(?=User-agent:)/).filter(g => g.startsWith('User-agent:'));
+// robots.txt only uses standard crawler directives. Each group repeats
+// private-path blocks because a specific User-agent group overrides "*".
+const robots = readFileSync('public/robots.txt', 'utf8');
+const gruplar = robots.split(/\n(?=User-agent:)/).filter(g => g.startsWith('User-agent:'));
 assert.ok(gruplar.length >= 10);
 for (const g of gruplar) {
   for (const y of ['/admin/', '/api/', '/social-studio/']) assert.ok(g.includes(`Disallow: ${y}`), `${g.split('\n')[0]} ${y} yasağı yok`);
-  assert.ok(g.includes('Content-Signal: ai-input=yes, search=yes, ai-train=no'));
 }
+assert.doesNotMatch(robots, /^Content-Signal:/m, 'Non-standard directives must not break robots parsers');
+const group = (ua) => gruplar.find(g => g.split(/\r?\n/, 1)[0] === 'User-agent: '+ua) || '';
+for (const ua of ['GPTBot','ClaudeBot','Google-Extended','Applebot-Extended','Bytespider','CCBot']) assert.match(group(ua), /Disallow: \/\r?\n/);
+for (const ua of ['OAI-SearchBot','ChatGPT-User','Claude-SearchBot','PerplexityBot','Perplexity-User']) assert.match(group(ua), /Allow: \/\r?\n/);
+
 console.log('AI GORUNURLUK TESTLERI GECTI');

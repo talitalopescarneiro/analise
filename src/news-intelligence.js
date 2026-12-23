@@ -1,3 +1,5 @@
+import { kaynakKaydet, kaynakBagla, ensureKaynakMasasiTables, ilceBul } from "./kaynak-masasi.js";
+
 /* BTMEDYA Haber İstihbarat Motoru
  * Gün içi keşif katmanı: Google Trends TR + birincil/ulusal kaynaklar +
  * Balıkesir yerel yayınlarının kamuya açık RSS/Google News sonuçları.
@@ -6,8 +8,13 @@
  * Güvenli otomatik yayın ayrı olarak Sabah Masası'nın kaynak/metin/rakam/ad/
  * kalite denetimlerinden geçer.
  */
+// Balıkesir yerel keşif hattı: resmî kaynaklar ayrı, bağımsız yerel yayınlar competitor olarak sınıflandırılır.
 const FEEDS = [
   {id:'google-balikesir', name:'Google News / Balıkesir', url:'https://news.google.com/rss/search?q=Bal%C4%B1kesir&hl=tr&gl=TR&ceid=TR:tr', category:'Yerel', tier:'discovery'},
+  {id:'balikesir-haber-tv', name:'Balıkesir Haber TV / Tüm Haberler', url:'https://www.balikesirhabertv.com/rss/', category:'Yerel', tier:'competitor'},
+  {id:'google-balikesir-ilceleri', name:'Google News / Balıkesir ilçeleri', url:'https://news.google.com/rss/search?q=Bal%C4%B1kesir%20OR%20Burhaniye%20OR%20Band%C4%B1rma%20OR%20Edremit%20OR%20Ayval%C4%B1k%20OR%20Karesi%20OR%20Alt%C4%B1eyl%C3%BCl%20OR%20S%C4%B1nd%C4%B1rg%C4%B1%20OR%20Susurluk%20OR%20G%C3%B6nen%20OR%20Manyas%20OR%20Erdek%20OR%20G%C3%B6me%C3%A7%20OR%20Havran%20OR%20%C4%B0vrindi%20OR%20Bigadi%C3%A7%20OR%20Balya%20OR%20Dursunbey%20OR%20Kepsut%20OR%20Marmara&hl=tr&gl=TR&ceid=TR:tr', category:'Yerel', tier:'discovery'},
+  {id:'google-balikesirtv', name:'Google News / Balıkesir TV', url:'https://news.google.com/rss/search?q=site%3Abalikesirtv.com%20Bal%C4%B1kesir&hl=tr&gl=TR&ceid=TR:tr', category:'Yerel', tier:'competitor'},
+  {id:'balikesirtv-news', name:'Balıkesir TV / Günlük Haberler', url:'https://www.balikesirtv.com/sitemap-news.xml', type:'sitemap', category:'Yerel', tier:'competitor'},
   {id:'google-balikesir-ekonomi', name:'Google News / Balıkesir ekonomi', url:'https://news.google.com/rss/search?q=Bal%C4%B1kesir%20ekonomi&hl=tr&gl=TR&ceid=TR:tr', category:'Ekonomi', tier:'discovery'},
   {id:'google-balikesir-belediye', name:'Google News / Balıkesir belediye', url:'https://news.google.com/rss/search?q=Bal%C4%B1kesir%20belediye&hl=tr&gl=TR&ceid=TR:tr', category:'Yerel', tier:'discovery'},
   {id:'google-balikesir-spor', name:'Google News / Balıkesir spor', url:'https://news.google.com/rss/search?q=Bal%C4%B1kesir%20spor&hl=tr&gl=TR&ceid=TR:tr', category:'Spor', tier:'discovery'},
@@ -39,8 +46,32 @@ function rssItems(xml){
     const pick=tag=>{const m=b.match(new RegExp('<'+tag+'(?:\\s[^>]*)?>([\\s\\S]*?)<\\/'+tag+'>','i'));return m?strip(m[1]):''};
     let link=pick('link');
     if(!link){const m=b.match(/<link[^>]+href=["']([^"']+)["']/i);link=m?m[1]:''}
-    const title=pick('title'), description=pick('description')||pick('summary')||pick('content'), date=pick('pubDate')||pick('published')||pick('updated');
-    if(title&&/^https?:\/\//.test(link)) out.push({title:title.slice(0,240),link:link.slice(0,2000),description:description.slice(0,1800),date});
+    const title=pick('title');
+    // Many publisher feeds put only a short teaser in <description> and the
+    // full readable article body in content:encoded or <content>. Prefer the
+    // longest available source-provided field; never scrape or invent text
+    // from Google News redirects or competitor pages here.
+    const description=[pick('content:encoded'),pick('content'),pick('summary'),pick('description')]
+      .map(value=>safeText(value,6000))
+      .filter(Boolean)
+      .sort((a,b)=>b.length-a.length)[0]||'';
+    const publishedDate=pick('pubDate')||pick('published');
+    const updatedDate=pick('updated');
+    const date=publishedDate||updatedDate;
+    if(title&&/^https?:\/\//.test(link)) out.push({title:title.slice(0,240),link:link.slice(0,2000),description:description.slice(0,1800),date,publishedDate,updatedDate});
+  }
+  return out;
+}
+function sitemapItems(xml){
+  const out=[];
+  for(const b of (String(xml||'').match(/<url\b[\s\S]*?<\/url>/gi)||[])){
+    const pick=tag=>{const m=b.match(new RegExp('<'+tag+'(?:\s[^>]*)?>([\s\S]*?)<\/'+tag+'>','i'));return m?strip(m[1]):''};
+    const link=pick('loc');
+    const title=pick('news:title')||pick('title');
+    const publishedDate=pick('news:publication_date');
+    const updatedDate=pick('lastmod');
+    const date=publishedDate||updatedDate;
+    if(link && title && /^https?:\/\//.test(link)) out.push({title:title.slice(0,240),link:link.slice(0,2000),description:'',date,publishedDate,updatedDate});
   }
   return out;
 }
@@ -57,10 +88,18 @@ function trendWords(items){
   }
   return w;
 }
+export function isRecentSourceItem(item,now=Date.now(),maxAgeHours=72){
+  const raw=item?.publishedDate||item?.date||item?.updatedDate;
+  const timestamp=Date.parse(String(raw||''));
+  if(!Number.isFinite(timestamp)) return false;
+  const age=now-timestamp;
+  return age>=-5*60*1000&&age<=maxAgeHours*60*60*1000;
+}
 function score(item,feed,trendMap,now=Date.now()){
+  if(!isRecentSourceItem(item,now,72)) return 0;
   const title=duz(item.title+' '+item.description);
-  const age=Date.parse(item.date);
-  const hours=Number.isNaN(age)?72:Math.max(0,(now-age)/3600000);
+  const age=Date.parse(item.publishedDate||item.date||item.updatedDate);
+  const hours=Math.max(0,(now-age)/3600000);
   let s=0;
   if(hours<=2) s+=35; else if(hours<=6) s+=28; else if(hours<=24) s+=20; else if(hours<=72) s+=8;
   if(/balikesir/.test(title)) s+=24;
@@ -75,11 +114,265 @@ function score(item,feed,trendMap,now=Date.now()){
 function host(url){try{return new URL(url).hostname.replace(/^www\./,'')}catch{return ''}}
 function safeText(s,n){return String(s||'').replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,n)}
 
+function decodeEntities(value){
+  return String(value||'')
+    .replace(/&nbsp;|&#160;/gi,' ')
+    .replace(/&amp;/gi,'&').replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'")
+    .replace(/&lt;/gi,'<').replace(/&gt;/gi,'>')
+    .replace(/&#(\d+);/g,(_,n)=>{const c=Number(n);return c>0&&c<=0x10ffff?String.fromCodePoint(c):' '})
+    .replace(/&#x([0-9a-f]+);/gi,(_,n)=>{const c=parseInt(n,16);return c>0&&c<=0x10ffff?String.fromCodePoint(c):' '});
+}
+function htmlText(value){
+  return decodeEntities(String(value||'').replace(/<(script|style|noscript|svg)[^>]*>[\s\S]*?<\/\1>/gi,' ')
+    .replace(/<[^>]*>/g,' ').replace(/\s+/g,' ')).trim();
+}
+function tagAttribute(tag,name){
+  const match=String(tag||'').match(new RegExp('(?:^|\\s)'+name+'\\s*=\\s*(["\\\'])([\\s\\S]*?)\\1','i'));
+  return match?decodeEntities(match[2]).trim():'';
+}
+function normalizeSourceDate(value){
+  const time=Date.parse(String(value||''));
+  if(!Number.isFinite(time)||time>Date.now()+24*60*60*1000) return null;
+  return new Date(time).toISOString();
+}
+export function allowedResearchUrl(value,tier){
+  try{
+    const url=new URL(String(value||''));
+    const domain=url.hostname.toLowerCase().replace(/^www\./,'');
+    if(url.protocol!=='https:'||url.username||url.password||(url.port&&url.port!=='443')) return null;
+    const publisher=['trthaber.com','aa.com.tr','cumha.com.tr'];
+    const publisherAllowed=publisher.some(base=>domain===base||domain.endsWith('.'+base));
+    const officialAllowed=['.gov.tr','.bel.tr','.edu.tr'].some(suffix=>domain.endsWith(suffix));
+    if(!publisherAllowed && !(String(tier||'')==='official'&&officialAllowed)) return null;
+    return url;
+  }catch{return null;}
+}
+
+function cleanArticleText(value){
+  let text=String(value||'').replace(/\u00a0/g,' ').replace(/[ \t]+\n/g,'\n').trim();
+  // Source pages often append tags, recommended posts and cookie-consent text
+  // inside the same article/main container. These are not part of the story.
+  const cutPatterns=[
+    /\bEtiketler\s*:/i,
+    /\b(?:Diğer Gönderiler|Diger Gonderiler|Diğer Haberler|Diger Haberler|İlgili Haberler|Ilgili Haberler|Benzer Haberler|En Çok Okunanlar|Popüler Haberler|Related Posts|Related Articles)\b/i,
+    /\b(?:Ziyaret istatistikleri|Çerez Politikası|Çerez Tercihleri|Cookie Policy|Cookie Settings|Reklam Tercihleri)\b/i
+  ];
+  let cut=text.length;
+  for(const pattern of cutPatterns){const match=pattern.exec(text);if(match&&match.index<cut)cut=match.index;}
+  return text.slice(0,cut).replace(/\s+/g,' ').trim();
+}
+
+export async function sourceImageEvidenceKey(sourceUrl){
+  const value=String(sourceUrl||'').trim();
+  if(!value) return '';
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));
+  const hex=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+  return 'news-intelligence:image:'+hex;
+}
+
+export function extractPublisherArticle(html,sourceUrl=''){
+  const source=String(html||'').slice(0,800000);
+  const jsonLdBodies=[];
+  const jsonLdImages=[];
+  const metaImages=[];
+  let jsonLdDate='';
+  const walk=node=>{
+    if(!node||typeof node!=='object') return;
+    if(Array.isArray(node)){for(const item of node) walk(item);return;}
+    if(typeof node.articleBody==='string') jsonLdBodies.push(cleanArticleText(htmlText(node.articleBody)));
+    if(!jsonLdDate&&typeof node.datePublished==='string') jsonLdDate=node.datePublished;
+    const imageValue=node.image;
+    const imageNodes=Array.isArray(imageValue)?imageValue:[imageValue];
+    for(const image of imageNodes){
+      if(typeof image==='string') jsonLdImages.push({url:image,alt:'',license:''});
+      else if(image&&typeof image==='object'){
+        const imageUrl=String(image.url||image.contentUrl||image.thumbnailUrl||'');
+        if(imageUrl) jsonLdImages.push({url:imageUrl,alt:String(image.caption||image.name||''),license:String(image.license||'')});
+      }
+    }
+    for(const [key,value] of Object.entries(node)) if(key==='@graph'||key==='mainEntity'||key==='mainEntityOfPage'||Array.isArray(value)||typeof value==='object') walk(value);
+  };
+  for(const match of source.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)){
+    try{walk(JSON.parse(match[1].replace(/^\s*<!--|-->\s*$/g,'')))}catch{}
+  }
+
+  let publishedAt=jsonLdDate;
+  for(const tagMatch of source.matchAll(/<meta\b[^>]*>/gi)){
+    const tag=tagMatch[0];
+    const key=(tagAttribute(tag,'property')||tagAttribute(tag,'name')||tagAttribute(tag,'itemprop')).toLowerCase();
+    if(!publishedAt&&['article:published_time','datepublished','date'].includes(key)) publishedAt=tagAttribute(tag,'content');
+    if(['og:image','og:image:url','twitter:image','twitter:image:src'].includes(key)){
+      const content=tagAttribute(tag,'content');if(content)metaImages.push({url:content,alt:'',license:''});
+    }
+  }
+
+  let canonicalUrl=String(sourceUrl||'');
+  for(const tagMatch of source.matchAll(/<link\b[^>]*>/gi)){
+    const tag=tagMatch[0];
+    if((tagAttribute(tag,'rel')||'').toLowerCase().split(/\s+/).includes('canonical')){
+      const href=tagAttribute(tag,'href');
+      if(href){try{canonicalUrl=new URL(href,sourceUrl||undefined).toString()}catch{}}
+      break;
+    }
+  }
+
+  // Önce ilk <article> etiketini almak, haber sayfasındaki kısa öneri kartını
+  // asıl metin sanabiliyordu. Ana içerik ve article bloklarının en dolu olanını seç.
+  const contentBlocks=[
+    ...[...source.matchAll(/<main\b[\s\S]*?<\/main>/gi)].map(match=>match[0]),
+    ...[...source.matchAll(/<article\b[\s\S]*?<\/article>/gi)].map(match=>match[0])
+  ];
+  const paragraphBodyOf=block=>{
+    const cleanRoot=String(block||'')
+      .replace(/<(script|style|nav|header|footer|aside|noscript|form|svg)[^>]*>[\s\S]*?<\/\1>/gi,' ')
+      .replace(/<(div|section|ul|ol|aside|nav)\b(?=[^>]*(?:class|id)=["'][^"']*(?:sidebar|related|recommend|popular|widget|other-post|cookie|consent|banner|comment|tag-list|share|social|breadcrumb)[^"']*["'])[^>]*>[\s\S]*?<\/\1>/gi,' ');
+    const paragraphs=[...cleanRoot.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
+      .map(match=>cleanArticleText(htmlText(match[1])))
+      .filter(text=>text.length>=55&&!/^(paylaş|yorum|reklam|çerez|cookie|devamını oku|ilgili haberler|bizi takip edin)\b/i.test(text));
+    return cleanArticleText([...new Set(paragraphs)].join('\n\n'));
+  };
+  const paragraphBody=contentBlocks.map(paragraphBodyOf).sort((a,b)=>b.length-a.length)[0]||paragraphBodyOf(source);
+  const jsonBody=jsonLdBodies.sort((a,b)=>b.length-a.length)[0]||'';
+  const articleText=(jsonBody.length>=paragraphBody.length?jsonBody:paragraphBody).slice(0,12000);
+  const imageCandidates=[...jsonLdImages,...metaImages].filter(x=>x.url);
+  const reusableLicense=value=>/creativecommons\.org\/licenses\/(by|by-sa|by-nd)\/(2\.[05]|3\.0|4\.0)|creativecommons\.org\/publicdomain\/(zero|mark)\/|\bcc0\b|public\s+domain/i.test(String(value||''));
+  // Prefer an explicitly licensed image over an unlicensed OG image or thumbnail.
+  const rawImage=imageCandidates.find(x=>reusableLicense(x.license))||imageCandidates[0]||null;
+  let sourceImageUrl='',sourceImageLicense='',sourceImageRights='unknown';
+  if(rawImage){
+    try{
+      const imageUrl=new URL(rawImage.url,canonicalUrl||sourceUrl);
+      if(imageUrl.protocol==='https:'&&!imageUrl.username&&!imageUrl.password){
+        sourceImageUrl=imageUrl.toString();
+        sourceImageLicense=String(rawImage.license||'').slice(0,500);
+        if(reusableLicense(sourceImageLicense)) sourceImageRights='open';
+      }
+    }catch{}
+  }
+  return {articleText,canonicalUrl,publishedAt:normalizeSourceDate(publishedAt),sourceImageUrl,sourceImageAlt:String(rawImage?.alt||'').slice(0,300),sourceImageLicense,sourceImageRights};
+}
+
+async function readLimitedBody(response,maxChars=800000){
+  const length=Number(response.headers.get('content-length')||0);
+  if(length>maxChars){try{await response.body?.cancel()}catch{};throw new Error('Kaynak sayfası boyut sınırını aşıyor');}
+  const text=await response.text();
+  return text.slice(0,maxChars);
+}
+
+async function fetchTrustedArticle(row){
+  let url=allowedResearchUrl(row.source_url,row.source_tier);
+  if(!url) throw new Error('Kaynak alan adı izinli listede değil');
+  const headers={accept:'text/html,application/xhtml+xml;q=0.9', 'user-agent':'BTMEDYA-EditorialResearch/1.0 (+https://btmedya.com.tr)'};
+  let response=await fetch(url.toString(),{headers,redirect:'manual',signal:AbortSignal.timeout(9000)});
+  if([301,302,303,307,308].includes(response.status)){
+    const location=response.headers.get('location');
+    let redirected=null;
+    try{redirected=allowedResearchUrl(new URL(location,url).toString(),row.source_tier)}catch{}
+    if(!redirected) throw new Error('Kaynak yönlendirmesi izinli alan adı dışında');
+    url=redirected;
+    response=await fetch(url.toString(),{headers,redirect:'manual',signal:AbortSignal.timeout(9000)});
+    if([301,302,303,307,308].includes(response.status)) throw new Error('Kaynak birden fazla yönlendirme yaptı');
+  }
+  if(!response.ok) throw new Error('Kaynak HTTP '+response.status);
+  const contentType=String(response.headers.get('content-type')||'').toLowerCase();
+  if(contentType&&!contentType.includes('html')&&!contentType.includes('xhtml')) throw new Error('Kaynak HTML sayfası döndürmedi');
+  const html=await readLimitedBody(response);
+  const parsed=extractPublisherArticle(html,url.toString());
+  return {...parsed,finalUrl:url.toString()};
+}
+
+/* Yalnızca doğrulanmış yayıncı ve kurum alan adlarından iç araştırma metni alır.
+ * Metin AI taslağını kaynaklandırmak içindir; kaynağın metni aynen yayımlanmaz.
+ * Hassas içerik, rakip ve Google News yönlendirmeleri bu kuyruğa alınmaz.
+ */
+const NEWS_INTEL_RESEARCH_COOLDOWN_KEY='news-intelligence:source-research:next-at';
+const NEWS_INTEL_STATUS_CACHE_KEY='news-intelligence:status:v1';
+
+export async function enrichNewsIntelligenceSources(env,{limit=2}={}){
+  const result={attempted:0,enriched:0,insufficient:0,skipped:0,evidenceSaved:0,errors:[]};
+  if(!env.DB) return {...result,ok:false,error:'D1 not configured'};
+  if(env.KV){
+    const nextAt=Number(await env.KV.get(NEWS_INTEL_RESEARCH_COOLDOWN_KEY).catch(()=>0));
+    if(nextAt>Date.now()) return {...result,ok:true,skipped:true,nextAt};
+    await env.KV.put(NEWS_INTEL_RESEARCH_COOLDOWN_KEY,String(Date.now()+15*60*1000),{expirationTtl:3600}).catch(()=>{});
+  }
+  const safeLimit=Math.max(1,Math.min(3,Number(limit)||2));
+  const sixHoursAgo=new Date(Date.now()-6*60*60*1000).toISOString();
+  const twentyFourHoursAgo=new Date(Date.now()-24*60*60*1000).toISOString();
+  const fifteenMinutesAgo=new Date(Date.now()-15*60*1000).toISOString();
+  const fortyEightHoursAgo=new Date(Date.now()-48*60*60*1000).toISOString();
+  const sql="SELECT ni.id,ni.source_url,ni.source_host,ni.source_name,ni.source_tier,ni.source_published_at,ni.research_status,ni.research_attempted_at "+
+    "FROM news_intelligence ni LEFT JOIN news n ON n.source_url=ni.source_url "+
+    "WHERE n.id IS NULL AND ni.status='new' AND ni.risk=0 "+
+    "AND ni.source_tier IN ('official','publisher') "+
+    "AND length(trim(COALESCE(ni.article_text,'')))<600 "+
+    "AND ni.first_seen_at>=? "+
+    "AND (COALESCE(ni.research_status,'pending') IN ('pending','') "+
+    "OR (ni.research_status='failed' AND ni.research_attempted_at<=?) "+
+    "OR (ni.research_status='insufficient' AND ni.research_attempted_at<=?) "+
+    "OR (ni.research_status='fetching' AND ni.research_attempted_at<=?)) "+
+    "ORDER BY ni.score DESC,ni.updated_at DESC LIMIT ?";
+  const rows=(await env.DB.prepare(sql).bind(fortyEightHoursAgo,sixHoursAgo,twentyFourHoursAgo,fifteenMinutesAgo,safeLimit).all().catch(()=>({results:[]}))).results||[];
+  result.queued=rows.length;
+  for(const row of rows){
+    if(!allowedResearchUrl(row.source_url,row.source_tier)){result.skipped++;continue;}
+    const attemptedAt=new Date().toISOString();
+    await env.DB.prepare("UPDATE news_intelligence SET research_status='fetching',research_attempted_at=? WHERE id=?")
+      .bind(attemptedAt,row.id).run().catch(()=>{});
+    result.attempted++;
+    try{
+      const article=await fetchTrustedArticle(row);
+      const publishedAt=article.publishedAt||normalizeSourceDate(row.source_published_at);
+      const sourceHost=String(row.source_host||'').trim()||(()=>{try{return new URL(row.source_url).hostname}catch{return ''}})();
+      // Keep the original image evidence in persistent KV so a D1 column
+      // migration is not a prerequisite for source-first cover selection.
+      if(env.KV && article.sourceImageUrl){
+        const key=await sourceImageEvidenceKey(row.source_url);
+        if(key){
+          const evidence={
+            source_url:String(row.source_url||'').slice(0,2000),
+            source_host:sourceHost,
+            source_name:String(row.source_name||sourceHost).slice(0,160),
+            source_image_url:String(article.sourceImageUrl||'').slice(0,2000),
+            source_image_alt:String(article.sourceImageAlt||'').slice(0,300),
+            source_image_license:String(article.sourceImageLicense||'').slice(0,500),
+            source_image_rights:String(article.sourceImageRights||'unknown')
+          };
+          try{
+            await env.KV.put(key,JSON.stringify(evidence));
+            result.evidenceSaved++;
+          }catch(kvError){
+            result.errors.push({host:sourceHost,reason:'source image evidence could not be saved to KV: '+String(kvError?.message||kvError).slice(0,100)});
+          }
+        }
+      }
+      if(article.articleText.length<600){
+        await env.DB.prepare("UPDATE news_intelligence SET research_status='insufficient',research_attempted_at=?,article_canonical_url=CASE WHEN ?<>'' THEN ? ELSE article_canonical_url END,source_published_at=COALESCE(source_published_at,?) WHERE id=?")
+          .bind(attemptedAt,article.canonicalUrl,article.canonicalUrl,publishedAt,row.id).run();
+        result.insufficient++;
+        continue;
+      }
+      // Use only columns present in the already-deployed schema. Image evidence
+      // is stored in KV; no new D1 columns or migration are required.
+      await env.DB.prepare("UPDATE news_intelligence SET article_text=?,article_canonical_url=?,source_published_at=COALESCE(source_published_at,?),research_status='complete',research_attempted_at=? WHERE id=? AND status='new'")
+        .bind(article.articleText,article.canonicalUrl||article.finalUrl,publishedAt,attemptedAt,row.id).run();
+      result.enriched++;
+    }catch(error){
+      const message=String(error?.message||error).slice(0,140);
+      await env.DB.prepare("UPDATE news_intelligence SET research_status='failed',research_attempted_at=? WHERE id=?")
+        .bind(attemptedAt,row.id).run().catch(()=>{});
+      result.errors.push({host:row.source_host||'',reason:message});
+    }
+  }
+  return result;
+}
+
 export const NEWS_INTEL_FEEDS=FEEDS.map(({id,name,category,tier})=>({id,name,category,tier}));
 
 export async function runNewsIntelligence(env,{limit=8}={}){
   const result={ok:true,scanned:0,added:0,hot:0,errors:[],items:[]};
   if(!env.DB) return {...result,ok:false,error:'D1 not configured'};
+  await ensureKaynakMasasiTables(env).catch(()=>{});
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS news_intelligence (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_url TEXT NOT NULL UNIQUE,
@@ -95,45 +388,115 @@ export async function runNewsIntelligence(env,{limit=8}={}){
     commercial_signal INTEGER DEFAULT 0,
     status TEXT DEFAULT 'new',
     first_seen_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    source_published_at TEXT DEFAULT NULL,
+    source_updated_at TEXT DEFAULT NULL,
+    article_text TEXT DEFAULT '',
+    article_canonical_url TEXT DEFAULT '',
+    source_image_url TEXT DEFAULT '',
+    source_image_alt TEXT DEFAULT '',
+    source_image_license TEXT DEFAULT '',
+    source_image_rights TEXT DEFAULT 'unknown',
+    corroboration_count INTEGER DEFAULT 1,
+    research_status TEXT DEFAULT 'pending',
+    research_attempted_at TEXT DEFAULT ''
+  )`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS news_intelligence_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_url TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    category TEXT DEFAULT 'Gündem',
+    source_name TEXT DEFAULT '',
+    score INTEGER DEFAULT 0,
+    risk INTEGER DEFAULT 0,
+    status TEXT DEFAULT 'new',
+    first_seen_at TEXT NOT NULL,
+    acknowledged_at TEXT DEFAULT NULL
   )`).run();
 
   let trendXml='';
   try{trendXml=await get('https://trends.google.com/trending/rss?geo=TR');}catch(e){result.errors.push('Google Trends: '+String(e.message||e).slice(0,120));}
   const trendItems=rssItems(trendXml);
   const trendMap=trendWords(trendItems);
-  const fetched=await Promise.all(FEEDS.map(async feed=>{
-    try{return {feed,items:rssItems(await get(feed.url))};}
+  /* Ücretsiz Workers planında dış istek bütçesini korumak için her çağrıda
+     yalnızca altı RSS kaynağı taranır. 15 dakikalık zaman dilimi kaynak grubunu
+     döndürür; böylece tüm katalog üç turda kapsanır ve tek çağrı 50 dış isteğe
+     yaklaşmaz. */
+  const feedBatchSize=6;
+  const feedBatchCount=Math.ceil(FEEDS.length/feedBatchSize);
+  // Scheduled discovery runs hourly; advance one batch per hour even when the
+  // number of batches is divisible by four (15-minute modulo would then stick).
+  const feedBatch=Math.floor(Date.now()/3600000)%feedBatchCount;
+  const activeFeeds=FEEDS.slice(feedBatch*feedBatchSize,feedBatch*feedBatchSize+feedBatchSize);
+  /* Feed kataloğu Kaynak Masası'nda da kalıcı tutulur. */
+  for(const feed of activeFeeds){
+    await kaynakKaydet(env,{url:feed.url,publisher:feed.name,tier:feed.tier,category:feed.category,status:'active',notes:'BTMEDYA Haber İstihbarat Motoru kaynak kataloğu.'}).catch(()=>{});
+  }
+  const fetched=await Promise.all(activeFeeds.map(async feed=>{
+    try{
+      const xml=await get(feed.url);
+      return {feed,items:feed.type==='sitemap'?sitemapItems(xml):rssItems(xml)};
+    }
     catch(e){result.errors.push(feed.name+': '+String(e.message||e).slice(0,100));return {feed,items:[]};}
   }));
   const candidates=[];
   for(const {feed,items} of fetched){
     for(const item of items.slice(0,12)){
       result.scanned++;
-      const score=score(item,feed,trendMap);
+      if(!isRecentSourceItem(item,Date.now(),72)){result.staleSkipped=(result.staleSkipped||0)+1;continue;}
+      const scoreValue=score(item,feed,trendMap);
       const risk=HASSAS.test(duz(item.title+' '+item.description))?1:0;
       const commercial=TICARI.test(duz(item.title+' '+item.description))?1:0;
-      candidates.push({...item,feed,score,risk,commercial,trend:Math.min(18,score)});
+      candidates.push({...item,feed,score:scoreValue,risk,commercial,trend:Math.min(18,scoreValue)});
     }
   }
   candidates.sort((a,b)=>b.score-a.score);
   const seen=new Set();
-  for(const c of candidates){
+  // Bound D1 writes per invocation. The six-feed rotation still scans broadly,
+  // while only the highest-ranked 12 candidates are persisted on each tick.
+  const processCandidates=candidates.slice(0,12);
+  for(const c of processCandidates){
     if(seen.has(c.link)) continue;
     seen.add(c.link);
     const now=new Date().toISOString();
     const isHot=c.score>=65 && !c.risk;
     try{
+      const source = await kaynakKaydet(env,{
+        url:c.link,publisher:c.feed.name,tier:c.feed.tier,category:c.feed.category,
+        district:ilceBul(c.title+' '+c.description),title:c.title,text:c.description,score:c.score,
+        status:'review'
+      });
+      const sourcePublishedAt=normalizeSourceDate(c.publishedDate||c.date);
+      const sourceUpdatedAt=normalizeSourceDate(c.updatedDate);
       await env.DB.prepare(`INSERT INTO news_intelligence
-        (source_url,title,excerpt,category,source_name,source_host,source_tier,score,risk,trend_signal,commercial_signal,status,first_seen_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        (source_url,title,excerpt,category,source_name,source_host,source_tier,score,risk,trend_signal,commercial_signal,status,first_seen_at,updated_at,source_published_at,source_updated_at,article_text,article_canonical_url,corroboration_count,research_status,research_attempted_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(source_url) DO UPDATE SET
           title=excluded.title,excerpt=excluded.excerpt,category=excluded.category,
           source_name=excluded.source_name,source_host=excluded.source_host,source_tier=excluded.source_tier,
           score=excluded.score,risk=excluded.risk,trend_signal=excluded.trend_signal,
-          commercial_signal=excluded.commercial_signal,updated_at=excluded.updated_at`)
-        .bind(c.link,safeText(c.title,240),safeText(c.description,1800),c.feed.category,c.feed.name,host(c.link),c.feed.tier,c.score,c.risk,c.trend,c.commercial,'new',now,now).run();
-      if(isHot) result.hot++;
+          commercial_signal=excluded.commercial_signal,updated_at=excluded.updated_at,
+          source_published_at=COALESCE(excluded.source_published_at,news_intelligence.source_published_at),
+          source_updated_at=COALESCE(excluded.source_updated_at,news_intelligence.source_updated_at),
+          article_text=CASE WHEN length(trim(COALESCE(news_intelligence.article_text,'')))>=600 THEN news_intelligence.article_text ELSE COALESCE(NULLIF(excluded.article_text,''),news_intelligence.article_text) END,
+          article_canonical_url=CASE WHEN COALESCE(excluded.article_canonical_url,'')<>'' THEN excluded.article_canonical_url ELSE news_intelligence.article_canonical_url END,
+          research_status=CASE WHEN length(trim(COALESCE(news_intelligence.article_text,'')))>=600 THEN news_intelligence.research_status ELSE 'pending' END,
+          research_attempted_at=CASE WHEN length(trim(COALESCE(news_intelligence.article_text,'')))>=600 THEN news_intelligence.research_attempted_at ELSE '' END`)
+        .bind(c.link,safeText(c.title,240),safeText(c.description,1800),c.feed.category,c.feed.name,host(c.link),c.feed.tier,c.score,c.risk,c.trend,c.commercial,'new',now,now,sourcePublishedAt,sourceUpdatedAt,'',c.link,1,'pending','').run();
+      if(source?.id){
+        await kaynakBagla(env,{sourceId:source.id,entityType:'news-intelligence',entityId:String(c.link),role:'discovery'}).catch(()=>{});
+      }
+      if(isHot){
+        result.hot++;
+        await env.DB.prepare(`INSERT INTO news_intelligence_alerts
+          (source_url,title,category,source_name,score,risk,status,first_seen_at)
+          VALUES(?,?,?,?,?,?,?,?)
+          ON CONFLICT(source_url) DO UPDATE SET
+            title=excluded.title,category=excluded.category,source_name=excluded.source_name,
+            score=excluded.score,risk=excluded.risk
+          WHERE news_intelligence_alerts.status='new'`)
+          .bind(c.link,safeText(c.title,240),c.feed.category,c.feed.name,c.score,c.risk,'new',now).run().catch(()=>{});
+      }
       if(result.items.length<limit) result.items.push({title:c.title,source:c.link,sourceName:c.feed.name,category:c.feed.category,score:c.score,risk:c.risk,competitor:c.feed.tier==='competitor',trend:c.trend,commercial:c.commercial});
       result.added++;
     }catch(e){result.errors.push('D1: '+String(e.message||e).slice(0,120));}
@@ -156,9 +519,31 @@ function scoreItem(item,feed,trendMap){ return score(item,feed,trendMap); }
 
 export async function newsIntelligenceStatus(env){
   if(!env.DB) return {enabled:false,items:[]};
+  if(env.KV){
+    const cached=await env.KV.get(NEWS_INTEL_STATUS_CACHE_KEY,'json').catch(()=>null);
+    if(cached&&cached.value&&Number(cached.cachedAt)>Date.now()-5*60*1000) return cached.value;
+  }
   const last=env.KV?await env.KV.get('news-intelligence:last').catch(()=>null):null;
+  const lastObj=last?JSON.parse(last):null;
   const rows=(await env.DB.prepare(`SELECT id,title,excerpt,category,source_name,source_host,source_tier,score,risk,trend_signal,commercial_signal,status,first_seen_at,updated_at
-    FROM news_intelligence WHERE status='new' ORDER BY score DESC,updated_at DESC LIMIT 30`).all().catch(()=>({results:[]}))).results||[];
+    FROM news_intelligence WHERE status='new' ORDER BY score DESC,updated_at DESC LIMIT 50`).all().catch(()=>({results:[]}))).results||[];
+  const alerts=(await env.DB.prepare(`SELECT id,title,category,source_name,score,risk,status,first_seen_at,acknowledged_at
+    FROM news_intelligence_alerts WHERE status='new' ORDER BY score DESC,first_seen_at DESC LIMIT 24`).all().catch(()=>({results:[]}))).results||[];
+  const categoryRows=(await env.DB.prepare(`SELECT category,COUNT(*) AS total,SUM(CASE WHEN score>=65 AND risk=0 THEN 1 ELSE 0 END) AS hot,SUM(CASE WHEN risk=1 THEN 1 ELSE 0 END) AS risk
+    FROM news_intelligence WHERE updated_at >= datetime('now','-24 hours') GROUP BY category ORDER BY total DESC`).all().catch(()=>({results:[]}))).results||[];
+  const sourceRows=(await env.DB.prepare(`SELECT source_name,source_tier,COUNT(*) AS total,MAX(updated_at) AS last_seen
+    FROM news_intelligence WHERE updated_at >= datetime('now','-24 hours') GROUP BY source_name,source_tier ORDER BY last_seen DESC LIMIT 30`).all().catch(()=>({results:[]}))).results||[];
   const revenue=env.KV?await env.KV.get('news-intelligence:revenue-opportunities').catch(()=>null):null;
-  return {enabled:true,last:last?JSON.parse(last):null,items:rows,revenueOpportunities:revenue?JSON.parse(revenue):[]};
+  const payload={
+    enabled:true,
+    heartbeat:{alive:true,lastScan:lastObj?.at||null,nextScan:lastObj?.at?new Date(new Date(lastObj.at).getTime()+15*60000).toISOString():null},
+    last:lastObj,
+    items:rows,
+    alerts,
+    categoryMatrix:categoryRows,
+    sourceHealth:sourceRows,
+    revenueOpportunities:revenue?JSON.parse(revenue):[]
+  };
+  if(env.KV) await env.KV.put(NEWS_INTEL_STATUS_CACHE_KEY,JSON.stringify({cachedAt:Date.now(),value:payload}),{expirationTtl:300}).catch(()=>{});
+  return payload;
 }

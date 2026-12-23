@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow"><title>BTMEDYA Social OS</title>
+<link rel="stylesheet" href="/admin/admin-menu.css?v=20261008-5">
+<script src="/admin/admin-menu.js?v=20261008-5" defer></script>
+<style>
+:root{color-scheme:dark;--bg:#060708;--panel:#101417;--line:#273238;--txt:#f4f7f8;--muted:#91a0a8;--lime:#d9ff3f;--ok:#72e19a;--warn:#ffd166;--bad:#ff7b72}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% 0,#15241e 0,#060708 48%);color:var(--txt);font:14px/1.5 Inter,system-ui,sans-serif}
+.wrap{max-width:1500px;margin:auto;padding:18px}.top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}.ey{color:var(--lime);font:800 11px ui-monospace,monospace;letter-spacing:.14em}h1{font-size:clamp(36px,6vw,68px);line-height:.95;letter-spacing:-.05em;margin:8px 0}.muted{color:var(--muted)}.btn{border:1px solid var(--line);background:#11171a;color:var(--txt);border-radius:10px;padding:10px 13px;font-weight:800;cursor:pointer}.btn.primary{background:var(--lime);color:#071008;border-color:var(--lime)}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.panel{background:rgba(16,20,23,.96);border:1px solid var(--line);border-radius:16px;padding:16px}.row{display:flex;justify-content:space-between;gap:10px;align-items:center}.cardlist{display:grid;gap:8px;margin-top:10px}.card{border:1px solid var(--line);border-radius:12px;padding:12px;background:#0a0e10}.badge{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:3px 8px;font:700 10px ui-monospace,monospace}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}input,textarea,select{width:100%;background:#080b0d;border:1px solid #263238;color:var(--txt);border-radius:10px;padding:10px;font:inherit}textarea{min-height:130px;resize:vertical}.field{margin-top:8px}.account{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center}.account input{width:auto}.mini{font-size:12px;color:var(--muted)}.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.status{margin-top:9px;color:var(--muted);min-height:22px}.note{margin-top:10px;padding:10px;border:1px solid #30414a;border-radius:10px;background:#0b1114;color:#b8c5ca;font-size:12px}.danger{border-color:#6b3c3c}.limit{font:800 12px ui-monospace,monospace}@media(max-width:900px){.grid{grid-template-columns:1fr}.top{display:block}.top .btn{width:100%;margin-top:10px}.account{grid-template-columns:auto 1fr}.account .badge{grid-column:2;grid-row:2;justify-self:start}}@media(max-width:700px){#platformMatrix,#automation{grid-template-columns:1fr!important}}
+</style>
+</head>
+<body>
+<main class="wrap"><div id="categoryContext" class="panel" style="margin-bottom:12px;border-color:#3a4932"></div>
+<header class="top">
+<div><div class="ey">BTMEDYA / SOSYAL & DİJİTAL OS</div><h1>Hesaplarını tek merkezden yönet.</h1><p class="muted">BTMEDYA hesabın ve müşterilerin Facebook Page + Instagram Professional hesaplarını doğrudan bağla. Zorunlu Metricool aboneliği yok.</p></div>
+<a class="btn" href="/admin/">← Yönetim Merkezi</a>
+</header>
+
+<section class="panel">
+<div class="row"><div><div class="ey">01 · HESAP BAĞLANTILARI</div><h2>Çalışma alanı</h2><p class="muted">Önce BTMEDYA veya bir müşteri çalışma alanı seç.</p></div><button class="btn" id="refresh">Yenile</button></div>
+<div id="platformMatrix" class="cardlist" style="grid-template-columns:repeat(3,minmax(0,1fr));margin:14px 0"></div>
+<select id="workspace" class="field"><option value="agency:btmedya">BTMEDYA</option></select>
+<div class="toolbar"><button class="btn primary" id="connect">Meta / Facebook + Instagram bağla</button><a class="btn" href="https://developers.facebook.com/" target="_blank" rel="noopener">Meta Developer</a></div>
+<div id="health" class="note">Bağlantı yapılandırması kontrol ediliyor…</div>
+<div id="accounts" class="cardlist"></div>
+<div class="status" id="s1"></div>
+</section>
+
+<div class="grid">
+<section class="panel"><div class="ey">02 · YAYIN OLUŞTUR</div><h2>Tek seferde birden çok hesap</h2>
+<input id="title" class="field" placeholder="Başlık / içerik adı">
+<textarea id="body" class="field" placeholder="Açıklama / gönderi metni"></textarea>
+<input id="media" class="field" placeholder="Medya anahtarı (ör. reels/video.mp4)">
+<div class="field"><label class="mini" for="mediaRights">Medya hakkı / lisans</label><select id="mediaRights"><option value="">Seçin</option><option value="btmedya">BTMEDYA arşiv/özgün medya</option><option value="licensed">Lisanslı kullanım izni</option><option value="cc0">CC0</option><option value="public_domain">Kamu malı</option><option value="cc_by">CC BY</option><option value="cc_by_sa">CC BY-SA</option><option value="ai_original">BTMEDYA özgün yapay zekâ görseli</option></select></div>
+<input id="mediaSourceUrl" class="field" placeholder="Kaynak veya lisans URL'si (https://…)">
+<input id="mediaCredit" class="field" placeholder="Medya kredisi (ör. BTMEDYA arşivi / Fotoğrafçı adı)">
+<textarea id="mediaNote" class="field" placeholder="Provenance notu: çekim, arşiv veya lisans açıklaması"></textarea>
+<div class="note">Görsel/video ile yayın yaparken hak/lisans ve kredi bilgisi zorunludur. CC BY, CC BY-SA veya lisanslı medya için kaynak URL'si de gerekir.</div>
+<input id="when" class="field" type="datetime-local">
+<div class="toolbar"><button class="btn primary" id="schedule">Planla</button><button class="btn" id="now">Şimdi + 10 dk</button></div>
+<div class="status" id="s2"></div>
+</section>
+
+<section class="panel"><div class="ey">03 · KUYRUK</div><h2>Otomatik yayın durumu</h2><div id="jobs" class="cardlist"></div><div class="note">Planlı işler Cloudflare Cron üzerinden doğrudan Meta'ya teslim edilir. Hesap sayısı için uygulama içi abonelik sınırı yoktur; Meta'nın kendi API/rate-limit ve hesap yetkileri geçerlidir.</div></section>
+</div>
+
+<section class="panel" style="margin-top:12px"><div class="row"><div><div class="ey">04 · BTMEDYA OTOMASYON</div><h2>Yerel yayın motoru</h2><p class="muted">Cloudflare Cron her 5 dakikada kuyruğu işler. Tokenlar şifreli saklanır; Metricool zorunlu değildir.</p></div><button class="btn primary" id="runQueue">Kuyruğu şimdi çalıştır</button></div><div id="automation" class="cardlist" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px"></div><div id="automationMsg" class="status"></div></section>\n\n<section class="panel" style="margin-top:12px"><div class="ey">05 · MEDYA KASASI</div><div class="row"><div class="mini">R2/Medya Kasası içinden sosyal yayın için medya seç.</div><button class="btn" id="mediaRefresh">Medya getir</button></div><input id="mediaSearch" class="field" placeholder="Medya adı ara…"><div id="mediaPicker" class="cardlist"></div></section>\n\n<section class="panel" style="margin-top:12px"><div class="ey">06 · SINIRLAR</div><div class="note danger"><b>Önemli:</b> Facebook kişisel profilini ve normal (consumer) Instagram hesabını resmi API ile otomatik yayınlayamayız. Facebook tarafında Page, Instagram tarafında Professional Business/Creator hesap gerekir.</div><div class="mini" style="margin-top:10px">TikTok ve YouTube doğrudan modülleri ayrı sağlayıcı yetkilendirmeleri gerektirir; mevcut Metricool bağlantısı ayrıca kullanılabilir.</div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function renderCategoryContext(){const k=sessionStorage.getItem('btmedya-admin-category')||'sosyal';const m={haber:['HABER & MEDYA','Haber, röportaj, dosya ve arşiv'],sosyal:['SOSYAL & DİJİTAL','Sosyal, SEO, AI ve platform otomasyonu'],tanitim:['MARKA & PRODÜKSİYON','Çekim, marka, portföy ve satış']};const x=m[k]||m.sosyal;$('#categoryContext').innerHTML='<div class="ey">AKTİF YÖNETİM MODU</div><b style="font-size:18px">'+x[0]+'</b><div class="mini">'+x[1]+'</div>'}
+let accounts=[];renderCategoryContext();
+const PLATFORM_META={
+ facebook:{name:'Facebook',type:'Meta Direct',state:'meta',note:'Facebook Page doğrudan yayın destekli.'},
+ instagram:{name:'Instagram',type:'Meta Direct',state:'meta',note:'Instagram Professional hesap gerekir.'},
+ tiktok:{name:'TikTok',type:'Direct API',state:'planned',note:'Content Posting API + uygulama onayı gerekir.'},
+ youtube:{name:'YouTube',type:'YouTube API',state:'planned',note:'OAuth + youtube.upload kapsamı gerekir.'},
+ x:{name:'X',type:'X API',state:'cost',note:'API kullanımı tüketime dayalı olabilir; tamamen ücretsiz kabul edilmez.'},
+ threads:{name:'Threads',type:'Profil bağlantısı',state:'planned',note:'@busetuncayy10 profil bağlantısı aktif; otomatik yayın adapteri henüz etkin değil.'},
+ whatsapp:{name:'WhatsApp',type:'Cloud API',state:'cost',note:'Meta Business + WABA gerekir; mesaj ücretleri uygulanabilir.'}
+};
+function renderPlatformMatrix(items=[]){
+ const local=items.length?items:Object.entries(PLATFORM_META).map(([id,p])=>({id,label:p.name,mode:p.type,requirement:p.note,ready:false}));
+ $('#platformMatrix').innerHTML=local.map(p=>{
+   const label=p.ready?'BAĞLANMAYA HAZIR':(p.id==='facebook'||p.id==='instagram'?'YAPILANDIRMA BEKLİYOR':'API / OAUTH GEREKİYOR');
+   const cls=p.ready?'ok':'warn';
+   const action=(p.id==='facebook'||p.id==='instagram'||p.id==='tiktok'||p.id==='youtube')?'<button class="btn" data-provider="'+esc(p.id)+'">'+((p.id==='tiktok'||p.id==='youtube')?'OAuth ile bağla':'Bağla')+'</button>':'<span class="badge '+cls+'">FAZ 2</span>';
+   return '<div class="card"><div class="row"><b>'+esc(p.label||p.name)+'</b><span class="badge '+cls+'">'+label+'</span></div><div class="mini">'+esc(p.mode||p.type||'')+'</div><div class="mini" style="margin-top:5px">'+esc(p.requirement||p.note||'')+'</div><div style="margin-top:9px">'+action+'</div></div>';
+ }).join('');
+ document.querySelectorAll('[data-provider]').forEach(b=>b.onclick=()=>connectProvider(b.dataset.provider));
+}
+renderPlatformMatrix([]);
+async function connectProvider(provider){
+ const v=$('#workspace').value.split(':');
+ if(provider==='tiktok'||provider==='youtube'){ location.href='/api/social/direct/'+provider+'/start'; return; }
+ if(provider==='facebook'||provider==='instagram'){
+   try{
+    const h=await api('/api/social/direct/health');
+    if(!h.configured){
+     const missing=(h.setup&&h.setup.missing||[]).join(', ')||'META_APP_ID, META_APP_SECRET';
+     $('#s1').textContent='Meta bağlantısı hazır değil. Eksik Worker secret: '+missing+'. Meta Developer App ve OAuth callback ayarı tamamlanmadan bağlantı başlatılamaz.';
+     $('#s1').className='status warn';
+     return;
+    }
+   }catch(e){$('#s1').textContent='Meta bağlantı kontrolü başarısız: '+(e.message||e);$('#s1').className='status warn';return;}
+   location.href='/api/social/direct/meta/start?workspace_type='+encodeURIComponent(v[0])+'&workspace_id='+encodeURIComponent(v.slice(1).join(':'))+'&return_to='+encodeURIComponent('/admin/social-os/');
+   return;
+ }
+ $('#s1').textContent='BTMEDYA Connect: '+provider+' sağlayıcısı için resmi OAuth/API kimlik bilgileri henüz yapılandırılmadı. Platform şifresi istenmez.';
+ $('#s1').className='status warn';
+}
+async function api(u,o={}){const r=await fetch(u,{credentials:'same-origin',...o});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
+function selectedIds(){return [...document.querySelectorAll('#accounts input[data-id]:checked')].map(x=>x.dataset.id)}
+async function workspaces(){const d=await api('/api/client-hub/workspaces');for(const x of d.items||[]){const o=document.createElement('option');o.value='client:'+x.id;o.textContent=x.name;$('#workspace').appendChild(o)}}
+async function load(){const v=$('#workspace').value.split(':');const q='/api/social/direct/accounts?workspace_type='+encodeURIComponent(v[0])+'&workspace_id='+encodeURIComponent(v.slice(1).join(':'));const [a,h,j,p]=await Promise.all([api(q),api('/api/social/direct/health'),api('/api/social/direct/jobs?workspace_type='+encodeURIComponent(v[0])+'&workspace_id='+encodeURIComponent(v.slice(1).join(':'))),api('/api/social/direct/providers')]);accounts=a.items||[];$('#health').innerHTML=h.configured
+  ? '<span class="ok">Meta Direct çekirdeği hazır.</span> OAuth ile hesap bağlanabilir.'
+  : '<span class="warn">Meta Direct henüz hazır.</span> Eksik: <b>'+esc((h.setup?.missing||[]).join(', ')||'yapılandırma')+'</b>. Secret değerleri panelde gösterilmez; yalnızca Cloudflare Worker secret olarak eklenmelidir.';renderPlatformMatrix(p.providers||[]);renderAccounts();renderJobs(j.items||[])}
+function renderAccounts(){const names={facebook:'Facebook Page',instagram:'Instagram Professional'};$('#accounts').innerHTML=accounts.length?accounts.map(a=>'<label class="card account"><input type="checkbox" data-id="'+esc(a.id)+'"><div><b>'+esc(names[a.provider]||a.provider)+' · '+esc(a.account_name)+'</b><div class="mini">@'+esc(String(a.handle||'').replace(/^@/,''))+'</div><div class="mini">'+esc(a.profile_url||'')+'</div></div><span class="badge '+(a.status==='active'?'ok':'bad')+'">'+esc(a.status)+'</span></label>').join(''):'<div class="card">Bu çalışma alanına bağlı hesap yok.</div>'}
+function renderJobs(items){$('#jobs').innerHTML=items.length?items.slice(0,30).map(j=>'<div class="card"><b>'+esc(j.provider)+' · '+esc(j.account_name)+'</b><div class="mini">'+esc(j.title||j.body||'')+'</div><div class="mini">'+esc(new Date(j.scheduled_at).toLocaleString('tr-TR'))+' · '+esc(j.status)+(j.last_error?' · '+esc(j.last_error):'')+'</div></div>').join(''):'<div class="card">Henüz planlı iş yok.</div>'}
+$('#workspace').onchange=load;$('#refresh').onclick=load;
+$('#connect').onclick=()=>connectProvider('facebook');
+$('#schedule').onclick=async()=>{try{const ids=selectedIds();if(!ids.length)throw new Error('En az bir hesap seç.');const v=$('#workspace').value.split(':');const when=$('#when').value?new Date($('#when').value).toISOString():new Date(Date.now()+10*60000).toISOString();await api('/api/social/direct/schedule',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({connection_ids:ids,workspace_type:v[0],workspace_id:v.slice(1).join(':'),title:$('#title').value,body:$('#body').value,media_key:$('#media').value,media_rights:$('#mediaRights').value,media_source_url:$('#mediaSourceUrl').value,media_credit:$('#mediaCredit').value,media_note:$('#mediaNote').value,scheduled_at:when,kind:'manual',taxonomy_path:sessionStorage.getItem('btmedya-admin-category')||'sosyal'})});$('#s2').textContent='Yayın kuyruğa alındı.';await load()}catch(e){$('#s2').textContent=e.message;$('#s2').className='status bad'}};
+$('#now').onclick=()=>{$('#when').value=new Date(Date.now()+10*60000-Date.now()%60000).toISOString().slice(0,16)};
+async function loadAutomation(){
+  const v=$('#workspace').value.split(':');
+  try{
+    const d=await api('/api/social/direct/automation?workspace_type='+encodeURIComponent(v[0])+'&workspace_id='+encodeURIComponent(v.slice(1).join(':')));
+    const a=d.automation||{};
+    $('#automation').innerHTML=[
+      ['KUYRUK',a.queue],['ŞU AN',a.publishing],['YAYINLANDI',a.published],['HATA',a.errors]
+    ].map(x=>'<div class="card"><div class="mini">'+x[0]+'</div><div class="limit">'+esc(x[1])+'</div></div>').join('');
+    $('#automationMsg').textContent='Sonraki iş: '+(a.next_at?new Date(a.next_at).toLocaleString('tr-TR'):'yok')+' · Cron: '+esc(d.cron||'*/5 * * * *');
+  }catch(e){$('#automationMsg').textContent=e.message}
+}
+async function loadMediaPicker(){
+  try{
+    const q=encodeURIComponent($('#mediaSearch').value||'');
+    const d=await api('/api/media?published=1&limit=24&q='+q);
+    const items=(d.items||[]).filter(x=>/^(image|video)\//i.test(x.mime||'')).slice(0,24);
+    $('#mediaPicker').innerHTML=items.map(x=>'<div class="card row"><div><b>'+esc(x.original_name||x.title||x.key)+'</b><div class="mini">'+esc(x.mime||'')+' · '+esc(x.key||'')+'</div></div><button class="btn" data-pick-media="'+esc(x.key||'')+'">Seç</button></div>').join('')||'<div class="card">Uygun medya bulunamadı.</div>';
+  }catch(e){$('#mediaPicker').innerHTML='<div class="card bad">'+esc(e.message)+'</div>'}
+}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-pick-media]');if(b){$('#media').value=b.dataset.pickMedia||'';$('#s2').textContent='Medya seçildi: '+b.dataset.pickMedia}});
+$('#mediaRefresh').onclick=loadMediaPicker;
+$('#mediaSearch').oninput=()=>{clearTimeout(window.__btMediaT);window.__btMediaT=setTimeout(loadMediaPicker,250)};
+$('#runQueue').onclick=async()=>{try{const v=$('#workspace').value.split(':');const d=await api('/api/social/direct/automation/run',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspace_type:v[0],workspace_id:v.slice(1).join(':')})});$('#automationMsg').textContent='Kuyruk çalıştırıldı: '+JSON.stringify({published:d.published,failed:d.failed});await Promise.all([load(),loadAutomation()])}catch(e){$('#automationMsg').textContent=e.message;$('#automationMsg').className='status bad'}};
+workspaces().then(async()=>{await load();await loadAutomation();await loadMediaPicker()}).catch(e=>$('#s1').textContent=e.message);
+</script>
+</body></html>

@@ -1,136 +1,496 @@
-/* /haberler/ BTMEDYA live editorial flow v11.
-   Third-party sites inform information architecture only. BTMEDYA serves its
-   own reporting, archive records and licensed/owned media. */
+/* /haberler/ BTMEDYA Haber Merkezi V16 · 2026-10-04
+   Ulusal kanalların sırası: son haber şeridi → numaralı manşet → sürmanşet →
+   kategori blokları. ?kategori=<anahtar> aynı sayfada kategori sayfasına
+   döner; adres geçmişe yazılır, geri tuşu çalışır.
+   Kurallar:
+   - Bir haber anasayfa akışında bir kez görünür (manşetteki tekrar etmez).
+   - Kapakta başlık zaten basılı; manşette ikinci bir başlık katmanı yok.
+   - "SON DAKİKA" yalnız son 3 saatte yayımlanmış haber varsa yazar.
+   - Kategoriler anasayfadaki (home.js CATS) sekiz anahtarla aynıdır. */
 (function () {
   'use strict';
-  var grid=document.querySelector('#son-dakika');
-  var yerelListe=document.querySelector('#balikesir .latest-list');
-  var guncelListe=document.querySelector('#guncel-list');
-  var guncelTarih=document.querySelector('#guncel-tarih');
 
-  function loadCss(){
-    if(document.querySelector('link[data-editorial-v11]')) return;
-    var l=document.createElement('link');
-    l.rel='stylesheet'; l.href='/haberler/editorial-v11.css'; l.dataset.editorialV11='1';
-    document.head.appendChild(l);
-  }
-  function imgUrl(y){return String(y||'').replace(/(\/assets\/haber-kapak\/[^/]+)\.webp$/,'$1-foto.webp');}
-  function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(x){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x];});}
-  function norm(s){return String(s||'').toLowerCase().replace(/ı/g,'i').normalize('NFD').replace(/[̀-ͯ]/g,'');}
-  function local(n){return /(yerel|pazar|alisveris|altyapi|balikesir|gundem|asayis|yangin|afet)/.test(norm(n.category+' '+n.title));}
-  function mainCat(n){return norm(String(n.category||'').split(/[·/]/)[0]).trim();}
-  function source(n){try{return n.source_url?new URL(n.source_url).hostname.replace(/^www\./,''):'BTMEDYA';}catch(e){return 'BTMEDYA';}}
-  function date(n){var t=n.published_at?new Date(n.published_at):null;return t&&!isNaN(t)?t.toLocaleDateString('tr-TR',{day:'numeric',month:'long',year:'numeric'}):'';}
+  var KATEGORILER = [
+    ['balikesir', 'Balıkesir', /\b(balikesir|yerel|altieylul|karesi|bandirma|edremit|ayvalik|burhaniye|gonen|susurluk|pazar|altyapi|ulasim|belediye|sehir)\b/],
+    ['turkiye', 'Türkiye', /\b(turkiye|ankara|istanbul|izmir|adana|antalya|bursa|konya|meclis|bakanlik|cumhurbaskani|tbmm|yurt geneli|ulusal)\b/],
+    ['dunya', 'Dünya', /\b(dunya|abd|amerika|avrupa|almanya|fransa|ingiltere|rusya|ukrayna|israil|filistin|iran|cina|japonya|nato|ab|birlesmis milletler|dis politika|uluslararasi)\b/],
+    ['gundem', 'Gündem', /\b(gundem|asayis|yangin|afet|guvenlik|trafik|itfaiye|emniyet|polis|kaza|kamu)\b/],
+    ['ekonomi', 'Ekonomi', /\b(ekonomi|emlak|esnaf|tarim|ticaret|fiyat|piyasa|maas|istihdam|satis|konut)\b/],
+    ['kultur', 'Kültür Sanat', /\b(kultur|zanaat|sanat|gastronomi|turizm|insan hikayesi|yasam|moda|etkinlik|tiyatro|sinema|festival)\b/],
+    ['egitim', 'Eğitim', /\b(egitim|universite|okul|sinav|ogrenci|kampus|yok)\b/],
+    ['saglik', 'Sağlık', /\b(saglik|beslenme|bakim|hastane|doktor|tedavi|epilasyon|obezite|kalp)\b/],
+    ['spor', 'Spor', /\b(spor|futbol|basketbol|turnuva|atletizm|pehlivan|muay thai|sporcu)\b/],
+    ['teknoloji', 'Teknoloji', /\b(yapay zeka|teknoloji|yazilim|dijital|ai|teknofest|uygulama|platform)\b/],
+    ['yasam', 'Yaşam', /\b(yasam|gundelik|aile|kadın|kadin|çocuk|cocuk|magazin|moda|evlilik|dugun)\b/]
+  ];
+  var AD = {}; KATEGORILER.forEach(function (k) { AD[k[0]] = k[1]; });
+  var KATEGORI_SIRA = ['balikesir','turkiye','dunya','gundem','ekonomi','kultur','egitim','saglik','spor','teknoloji','yasam'];
+  var KATEGORI_ACIKLAMA = {
+    balikesir: 'Balıkesir merkez, ilçeler, belediye hizmetleri, ulaşım ve kent yaşamı.',
+    gundem: 'Güvenlik, afet, yangın, kamu hizmetleri ve günlük gelişmeler.',
+    ekonomi: 'Esnaf, tarım, fiyatlar, emlak, istihdam ve yerel iş dünyası.',
+    kultur: 'Sanat, tiyatro, sinema, gastronomi, etkinlik ve kent hafızası.',
+    egitim: 'Okullar, üniversiteler, sınavlar ve öğrenci yaşamından gelişmeler.',
+    saglik: 'Sağlık hizmetleri, uzman görüşleri ve günlük yaşamı ilgilendiren gelişmeler.',
+    spor: 'Balıkesir ve Türkiye sporundan sonuçlar, oyuncular ve etkinlikler.',
+    teknoloji: 'Teknoloji, yapay zekâ, dijital dönüşüm ve yeni ürün ve hizmetler.',
+    turkiye: 'Türkiye genelindeki ulusal gündem ve kentlerden gelişmeler.',
+    dunya: 'Dünyadan önemli gelişmeler; kurumsal kaynaklardan derlenir.',
+    yasam: 'Günlük yaşam, aile, tüketici ve toplum haberleri.'
+  };
 
-  function sourceLabel(n,coverMap){
-    var k=coverMap&&coverMap[n.slug];
-    return k==='gercek'?'GERÇEK ÇEKİM':k==='arsiv'?'ARŞİV GÖRSELİ':k==='grafik'?'BTMEDYA GRAFİĞİ':k==='harita'?'HARİTA / VERİ':'TEMSİLİ GÖRSEL';
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (x) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[x]; }); }
+  function norm(s) { return String(s || '').toLocaleLowerCase('tr-TR').replace(/ı/g, 'i').normalize('NFD').replace(/[̀-ͯ]/g, ''); }
+  function bul(t) { var k = KATEGORILER.find(function (x) { return x[2].test(t); }); return k ? k[0] : null; }
+  function kategori(n) {
+    var c = String(n.category || '');
+    var metin = norm(c + ' ' + (n.title || '') + ' ' + (n.excerpt || '') + ' ' + (Array.isArray(n.body) ? n.body.slice(0, 2).join(' ') : ''));
+    // Güçlü yerel sinyal, tematik kelimelerden önce değerlendirilir.
+    // Böylece Balıkesir'e ait ekonomi/teknoloji/gündem haberleri yerelde kalır.
+    // Yalnız yer adları sayılır. Listede "pazar, altyapı, ulaşım, belediye" de
+    // vardı: Büyükçekmece Belediyesi'nin etkinliği, "küresel pazar" geçen
+    // ekonomi haberi ya da "pazar günü" diyen her metin Balıkesir etiketi
+    // alıyordu (6 Ekim, canlı Balıkesir sayfasında İstanbul ve dünya haberleri).
+    var yerelRegex = /\b(balikesir|altieylul|karesi|bandirma|edremit|ayvalik|burhaniye|gonen|susurluk|dursunbey|savastepe|bigadic|ivindi|manyas|havran|gomec|erdek|balya|sindirgi)\b/;
+    if (yerelRegex.test(metin)) return 'balikesir';
+    // Yerel sinyalden sonra editoryal kategori alanı esastır: metninde "dünya
+    // şampiyonu" geçen spor haberi Dünya'ya taşınmaz.
+    var acik = norm(c.split('·')[0]).trim();
+    if (AD[acik]) return acik;
+    var aliased = [
+      ['teknoloji', /(yapay zeka|teknoloji|yazilim|dijital|\bai\b|teknofest|uygulama|platform)/],
+      ['yasam', /(yasam|gundelik|aile|kadın|kadin|cocuk|magazin|moda|evlilik|dugun)/],
+      ['dunya', /(dunya|abd|amerika|avrupa|almanya|fransa|ingiltere|rusya|ukrayna|israil|filistin|iran|cina|japonya|nato|birlesmis milletler|dis politika|uluslararasi)/],
+      ['turkiye', /(turkiye|ankara|istanbul|izmir|adana|antalya|bursa|konya|meclis|bakanlik|cumhurbaskani|tbmm|yurt geneli|ulusal)/],
+      ['egitim', /(egitim|universite|okul|sinav|ogrenci|kampus|\byok\b)/],
+      ['saglik', /(saglik|beslenme|hastane|doktor|tedavi|epilasyon|obezite|kalp)/],
+      ['spor', /(spor|futbol|basketbol|turnuva|atletizm|pehlivan|muay thai|sporcu)/],
+      ['kultur', /(kultur|zanaat|sanat|gastronomi|turizm|insan hikayesi|yasam|moda|etkinlik|tiyatro|sinema|festival)/],
+      ['ekonomi', /(ekonomi|emlak|esnaf|tarim|ticaret|fiyat|piyasa|maas|istihdam|satis|konut)/],
+      ['gundem', /(gundem|asayis|yangin|afet|guvenlik|trafik|itfaiye|emniyet|polis|kaza|kamu)/],
+      ['balikesir', /(balikesir|yerel|altieylul|karesi|bandirma|edremit|ayvalik|burhaniye|gonen|susurluk|pazar|altyapi|ulasim|belediye)/]
+    ];
+    for (var i = 0; i < aliased.length; i++) if (aliased[i][1].test(metin)) return aliased[i][0];
+    return bul(norm(c.split('·')[0])) || bul(norm(c)) || bul(metin) || 'gundem';
   }
-  function row(n,coverMap){
-    var im=n.cover_url?'<span class="latest-kapak"><img src="'+esc(imgUrl(n.cover_url))+'" alt="'+esc(n.title)+'" loading="lazy" decoding="async"></span>':'';
-    var badge=coverMap?'<small class="news-source-badge">'+esc(sourceLabel(n,coverMap))+'</small>':'';
-    return '<a class="latest-item'+(im?' kapakli':'')+'" href="/haberler/'+encodeURIComponent(n.slug)+'">'+im+
-      '<span class="latest-metin">'+badge+'<small>'+esc(n.category||'HABER')+'</small><h3>'+esc(n.title)+'</h3><p>'+esc(n.excerpt||'')+
-      '</p><span class="news-meta">'+esc(date(n))+' · <span class="source">Kaynak: '+esc(source(n))+'</span></span></span></a>';
+  function kapak(n) { return n.cover_url || '/assets/paylasim/haberler.webp'; }
+  // Kartlarda metinsiz/sade kare; manşette başlığı basılı tam kapak.
+  function kare(n) { return kapak(n).replace(/(\/assets\/haber-kapak\/[^/]+)\.webp$/, '$1-foto.webp'); }
+  function adres(n) { return '/haberler/' + encodeURIComponent(n.slug); }
+  function zaman(n) { var t = Date.parse(n.published_at || ''); return isNaN(t) ? null : t; }
+  function onceYaz(n) {
+    var t = zaman(n); if (!t) return '';
+    var fark = (Date.now() - t) / 60000;
+    if (fark < 1) return 'Az önce';
+    if (fark < 60) return Math.round(fark) + ' dk önce';
+    if (fark < 1440) return Math.round(fark / 60) + ' saat önce';
+    if (fark < 2880) return 'Dün';
+    return new Date(t).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' });
   }
-  function heroCard(n,big,coverMap){
-    var im=n.cover_url?'<img class="kart-gorsel" src="'+esc(imgUrl(n.cover_url))+'" alt="'+esc(n.title)+'" loading="'+(big?'eager':'lazy')+'" decoding="async">':'';
-    var badge=coverMap?'<span class="news-source-badge hero-badge">'+esc(sourceLabel(n,coverMap))+'</span>':'';
-    return im+'<div class="veil"></div><div class="inner">'+badge+'<span class="news-tag">'+esc(n.category||'HABER')+
-      '</span>'+(big?'<h2>':'<h3>')+esc(n.title)+(big?'</h2>':'</h3>')+'<p>'+esc(n.excerpt||'')+
-      '</p><div class="news-meta">'+esc(date(n))+' · '+esc(n.author||'BTMEDYA Haber Merkezi')+'</div></div>';
+  function tamTarih(n) { var t = zaman(n); return t ? new Date(t).toISOString() : ''; }
+  var gorselTuru = {};
+  function kaynakEtiketi(n) {
+    if (!n.cover_url) return 'Kapak bekliyor · genel yer tutucu';
+    var k = gorselTuru[n.slug];
+    return k === 'gercek' ? 'Gerçek çekim' : k === 'arsiv' ? 'Arşiv fotoğrafı' : k === 'grafik' ? 'BTMEDYA grafik' : k === 'harita' ? 'Harita' : 'Temsili görsel';
   }
-  function choose(items){
-    var first=items.filter(local)[0]||items[0], out=[first];
-    items.forEach(function(n){if(out.length<3&&out.indexOf(n)<0&&out.every(function(x){return mainCat(x)!==mainCat(n);}))out.push(n);});
-    items.forEach(function(n){if(out.length<3&&out.indexOf(n)<0)out.push(n);});
-    return out;
-  }
-
-  function categoryMatch(n,key){
-    if(key==='all')return true;
-    var s=norm((n.title||'')+' '+(n.category||'')+' '+(n.excerpt||'')+' '+(n.body||[]).join(' '));
-    if(key==='balikesir')return local(n)||s.indexOf('balikesir')>-1;
-    if(key==='turkiye')return !/(abd|cin|kanada|ingiltere|avustralya|italya|trump|openai|google cloud|anthropic)/.test(s);
-    if(key==='dunya')return /(abd|cin|kanada|ingiltere|avustralya|italya|trump|openai|google cloud|anthropic|bm guvenlik|uluslararasi)/.test(s);
-    if(key==='ai')return /(yapay zeka|yapay zekâ|ai |ai,|openai|anthropic|gemini|microsoft|meta dan|claude|otomasyon)/.test(s);
-    if(key==='ozel')return /ozel|dosya|saha|roportaj/.test(s);
-    return s.indexOf(key)>-1;
-  }
-
-  function relevanceScore(n, coverMap){
-    var s=norm((n.title||'')+' '+(n.category||'')+' '+(n.excerpt||''));
-    var score=0;
-    if(n.cover_url)score+=20;
-    var kind=coverMap&&coverMap[n.slug];
-    if(kind==='gercek')score+=35;
-    else if(kind==='arsiv')score+=15;
-    else if(kind==='grafik')score+=8;
-    else if(kind==='temsili')score-=8;
-    if(local(n))score+=18;
-    if(/roportaj|saha|ozel|dosya/.test(s))score+=14;
-    if(/video|goruntu|kamera/.test(s))score+=8;
-    return score;
-  }
-  function filter(items,key,coverMap){
-    var list=items.filter(function(n){return categoryMatch(n,key);});
-    if(!list.length){if(guncelListe)guncelListe.innerHTML='<p class="disclaimer">Bu kategoride canlı yayınlanmış içerik bulunmuyor.</p>';return;}
-    var loc=list.filter(local).slice(0,6);
-    var rest=list.filter(function(n){return loc.indexOf(n)<0;}).slice(0,9);
-    if(yerelListe)yerelListe.innerHTML=(loc.length?loc:list.slice(0,6)).map(row).join('');
-    if(guncelListe)guncelListe.innerHTML=rest.map(function(n){return row(n,coverMap);}).join('');
-  }
-  function categoryBar(items,coverMap){
-    var old=document.querySelector('.news-category-bar');if(old)old.remove();
-    var target=document.querySelector('.news-nav');if(!target)return;
-    var groups=[['SON DAKİKA','all','breaking'],['BALIKESİR','balikesir'],['İLÇELER','ilceler'],['TÜRKİYE','turkiye'],['DÜNYA','dunya'],['ASAYİŞ','asayis'],['GÜNDEM','gundem'],['EKONOMİ','ekonomi'],['EĞİTİM','egitim'],['SAĞLIK','saglik'],['KÜLTÜR','kultur'],['SPOR','spor'],['TEKNOLOJİ','teknoloji'],['AI','ai'],['TURİZM','turizm'],['ÖZEL HABER','ozel']];
-    var requested=(new URLSearchParams(location.search).get('kategori')||'').toLocaleLowerCase('tr-TR').trim();
-    var bar=document.createElement('nav');bar.className='news-category-bar';bar.setAttribute('aria-label','Haber kategorileri');
-    groups.forEach(function(g,i){var a=document.createElement('a');a.href='#haber-akisi';a.textContent=g[0];if(g[2])a.className=g[2];if(i===0)a.classList.add('active');
-      a.addEventListener('click',function(e){e.preventDefault();bar.querySelectorAll('a').forEach(function(x){x.classList.remove('active');});a.classList.add('active');filter(items,g[1],coverMap);});
-      bar.appendChild(a);});
-    target.after(bar);
-  }
-  function special(items,coverMap){
-    var old=document.querySelector('.editorial-special');if(old)old.remove();
-    var c=items.filter(function(n){var k=(coverMap&&coverMap[n.slug])||'';return n.cover_url&&(k==='gercek'||k==='arsiv');}).sort(function(a,b){return (b._relevance||0)-(a._relevance||0);}).slice(0,3);if(!c.length)return;
-    var s=document.createElement('section');s.className='editorial-special';s.id='haber-akisi';
-    s.innerHTML='<div class="section-head"><div><h2>BTMEDYA Özel Haber</h2><p>Gerçek kapak görselleri · saha · kaynak · editoryal dosya</p></div></div>'+
-      '<div class="editorial-special-grid">'+c.map(function(n,i){return '<a class="editorial-special-card'+(i===0?' featured':'')+'" href="/haberler/'+encodeURIComponent(n.slug)+'"><img src="'+esc(imgUrl(n.cover_url))+'" alt="'+esc(n.title)+'" loading="lazy" decoding="async"><div class="editorial-special-copy"><small>'+esc(n.category||'SAHA HABERİ')+'</small><h3>'+esc(n.title)+'</h3><p>'+esc(n.excerpt||'')+'</p><div class="editorial-special-meta">'+esc(date(n))+' · '+esc(source(n))+'</div></div></a>';}).join('')+'</div>'+
-      '<div class="editorial-source-note">BTMEDYA burada üçüncü taraf sitelerin metin veya görsellerini kopyalamaz. Kendi yayın kayıtları, gerçek kapak havuzu ve doğrulanmış kaynak künyeleri kullanılır.</div>';
-    var anchor=document.querySelector('#balikesir');if(anchor)anchor.before(s);
-  }
-  function districts(items){
-    var old=document.querySelector('.editorial-districts');if(old)old.remove();
-    var names=['ALTIEYLÜL','KARESİ','BANDIRMA','EDREMİT','AYVALIK','BURHANİYE','GÖNEN','SUSURLUK'];
-    var w=document.createElement('div');w.className='editorial-districts';
-    names.forEach(function(name){var key=norm(name),count=items.filter(function(n){return categoryMatch(n,key);}).length,a=document.createElement('a');a.href='#haber-akisi';a.innerHTML='<b>'+esc(name)+'</b><span>'+count+' canlı içerik</span>';a.addEventListener('click',function(e){e.preventDefault();var b=document.querySelector('.news-category-bar');var l=b&&Array.prototype.slice.call(b.querySelectorAll('a')).find(function(x){return norm(x.textContent)===key;});if(l)l.click();});w.appendChild(a);});
-    var anchor=document.querySelector('#balikesir');if(anchor)anchor.appendChild(w);
+  function formatEtiketi(n) {
+    var k = gorselTuru[n.slug];
+    if (n.video_url) return 'VIDEO HABER';
+    if (k === 'gercek') return 'SAHA';
+    if (k === 'arsiv') return 'ARŞİV';
+    if (k === 'grafik') return 'VERİ / GRAFİK';
+    if (k === 'harita') return 'HARİTA / VERİ';
+    var m = norm((n.category || '') + ' ' + (n.title || '') + ' ' + (n.excerpt || ''));
+    if (/roportaj|saha|dosya/.test(m)) return 'ÖZEL DOSYA';
+    return 'KAYNAKLI GÜNDEM';
   }
 
-  async function load(){
-    loadCss();
-    var r=await fetch('/api/news?limit=100',{headers:{Accept:'application/json'}});if(!r.ok)return;
-    var j=await r.json(),published=(Array.isArray(j.items)?j.items:[]).filter(function(n){return n.status==='published';});
-    var current=published.filter(function(n){return /^2026/.test(String(n.published_at||''))&&!/202[0-5]/.test(String(n.original_date||''));});
-    if(!current.length)return;
-    var coverMap={};
-    try{var cm=await fetch('/data/haber-kapak-kaynagi.json',{headers:{Accept:'application/json'}});if(cm.ok)coverMap=await cm.json();}catch(e){}
-    current.forEach(function(n){n._relevance=relevanceScore(n,coverMap);});
-    current.sort(function(a,b){return (b._relevance||0)-(a._relevance||0)||new Date(b.published_at||0)-new Date(a.published_at||0);});
-    categoryBar(current,coverMap);special(current,coverMap);districts(current);
-    var requested=(new URLSearchParams(location.search).get('kategori')||'').toLocaleLowerCase('tr-TR').trim();
-    if(requested){setTimeout(function(){var a=Array.prototype.slice.call(document.querySelectorAll('.news-category-bar a')).find(function(x){return norm(x.textContent)===norm(requested)||norm(x.textContent).replace(/\\s+/g,'-')===norm(requested);});if(a)a.click();},0);}
-    var featured=choose(current);
-    if(grid){var cards=grid.querySelectorAll('.news-card');featured.forEach(function(n,i){var el=cards[i];if(!el)return;el.href='/haberler/'+encodeURIComponent(n.slug);el.classList.remove('video-card');el.classList.add('gorselli');el.innerHTML=heroCard(n,i===0,coverMap);});}
-    var shown=featured.slice(),loc=current.filter(function(n){return local(n)&&shown.indexOf(n)<0;}).slice(0,6);shown=shown.concat(loc);
-    var rest=current.filter(function(n){return shown.indexOf(n)<0;}).slice(0,9);
-    if(yerelListe&&loc.length)yerelListe.innerHTML=loc.map(function(n){return row(n,coverMap);}).join('');
-    if(guncelListe&&rest.length)guncelListe.innerHTML=rest.map(row).join('');
-    if(guncelTarih)guncelTarih.textContent='Son güncelleme: '+date(current[0]);
-  }
-  load().catch(function(e){console.warn('Canlı haber akışı kullanılamadı',e);});
+  // Yardımcılar yukarıda: test, kategori eşlemesini sayfa olmadan çalıştırır.
+  var kok = document.querySelector('.hm');
+  if (!kok) return;
+  var azHareket = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  var search=document.getElementById('archiveSearch'),archive=Array.prototype.slice.call(document.querySelectorAll('.archive-card'));
-  if(search)search.addEventListener('input',function(){var q=search.value.toLocaleLowerCase('tr-TR').trim();archive.forEach(function(x){x.hidden=!!q&&!String(x.dataset.search||'').includes(q);});});
+  /* ---- Kart kalıpları ---- */
+  function kart(n, s, sinif, altli) {
+    var k = n._kat;
+    return '<a class="hm-kart hm-gor ' + (sinif || '') + '" style="--s:' + (s || 0) + '" data-kat="' + k + '"' + (altli ? ' data-konu="' + esc(konuYaz(n)) + '"' : '') + ' href="' + adres(n) + '">' +
+      '<figure><img src="' + esc(kare(n)) + '" alt="' + esc(n.title) + '" loading="lazy" decoding="async" width="600" height="450"><span class="hm-kaynak">' + esc(kaynakEtiketi(n)) + '</span></figure>' +
+      '<span class="hm-ust-bilgi"><span class="hm-kat">' + esc(altli ? etiketYaz(n) : AD[k]) + '</span><span class="hm-format">' + esc(formatEtiketi(n)) + '</span><time class="hm-zaman" datetime="' + tamTarih(n) + '">' + esc(onceYaz(n)) + '</time></span>' +
+      '<h3>' + esc(n.title) + '</h3></a>';
+  }
+  function satir(n, s) {
+    return '<a class="hm-satir hm-gor" style="--s:' + (s || 0) + '" data-kat="' + n._kat + '" href="' + adres(n) + '">' +
+      '<img src="' + esc(kare(n)) + '" alt="' + esc(n.title) + '" loading="lazy" decoding="async" width="96" height="72">' +
+      '<span><h3>' + esc(n.title) + '</h3><time class="hm-zaman" datetime="' + tamTarih(n) + '">' + esc(onceYaz(n)) + '</time></span></a>';
+  }
+
+  /* ---- Bölümler ---- */
+  function serit(liste) {
+    var yer = kok.querySelector('[data-hm-serit]'); if (!yer) return;
+    var son = liste.slice(0, 12);
+    var taze = son.length && Date.now() - zaman(son[0]) < 3 * 3600 * 1000;
+    var parca = son.map(function (n) {
+      var t = zaman(n), saat = t ? new Date(t).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '';
+      return '<a href="' + adres(n) + '"><time datetime="' + tamTarih(n) + '">' + esc(saat) + '</time>' + esc(n.title) + '</a>';
+    }).join('');
+    yer.innerHTML = '<b>' + (taze ? 'SON DAKİKA' : 'SON HABERLER') + '</b><div class="hm-serit-pencere"><div class="hm-serit-iz" style="--sure:' + (son.length * 9) + 's">' +
+      parca + '<span aria-hidden="true" style="display:contents">' + parca.replace(/<a /g, '<a tabindex="-1" ') + '</span></div></div>';
+  }
+
+  // Bu kartta başlık HTML olarak basılır; kapağın başlıklı sürümü kullanılırsa
+  // iki başlık üst üste biniyordu (10 Ekim, mobil). Yazısız "-foto" kare esas.
+  function mansetKartBuyuk(n) {
+    return '<a class="hm-manset-buyuk" data-kat="' + n._kat + '" href="' + adres(n) + '">' +
+      '<figure><img src="' + esc(kare(n)) + '" alt="' + esc(n.title) + '" width="1200" height="675" fetchpriority="high" decoding="async"><span class="hm-manset-etiket">' + esc(AD[n._kat]) + '</span><span class="hm-manset-karartma"></span><figcaption><small>' + esc(formatEtiketi(n)) + ' · ' + esc(onceYaz(n)) + '</small><h3>' + esc(n.title) + '</h3><p>' + esc(n.excerpt || '') + '</p></figcaption></figure></a>';
+  }
+
+  function mansetKartYan(n) {
+    return '<a class="hm-manset-yan-kart" data-kat="' + n._kat + '" href="' + adres(n) + '">' +
+      '<figure><img src="' + esc(kare(n)) + '" alt="' + esc(n.title) + '" width="600" height="450" loading="lazy" decoding="async"></figure>' +
+      '<span><span class="hm-kat">' + esc(AD[n._kat]) + '</span><time class="hm-zaman" datetime="' + tamTarih(n) + '">' + esc(onceYaz(n)) + '</time><h3>' + esc(n.title) + '</h3></span></a>';
+  }
+
+  function mansetGrubu(yer, liste) {
+    if (!yer) return;
+    if (!liste.length) {
+      yer.innerHTML = '<p class="hm-bos">Bu manşet grubunda henüz yayımlanmış haber yok.</p>';
+      return;
+    }
+    var ilk = liste[0], yan = liste.slice(1, 5);
+    yer.innerHTML = '<div class="hm-manset-grid"><div>' + mansetKartBuyuk(ilk) + '</div><div class="hm-manset-yan">' + yan.map(mansetKartYan).join('') + '</div></div>';
+  }
+
+  /* 10 Ekim (kullanıcı isteği): ulusal kanal (CNN Türk) manşet düzeni.
+     Büyük alanda sırayla dönen manşetler, altında numaralı şerit, sağda iki
+     sürmanşet. Kapakta başlık basılı olduğu için manşet görselinin üstüne
+     ikinci başlık yazılmaz; başlık ekran okuyucu için gizli metinde durur.
+     Numara üstüne gelince/odaklanınca o manşet açılır; fare alandayken ya
+     da azaltılmış hareket tercihinde kendiliğinden ilerlemez. */
+  function numaraliManset(yer, liste) {
+    if (!yer) return;
+    if (!liste.length) { yer.innerHTML = '<p class="hm-bos">Bu manşet grubunda henüz yayımlanmış haber yok.</p>'; return; }
+    var slaytlar = liste.slice(0, 8), yan = liste.slice(8, 10);
+    yer.innerHTML = '<div class="hm-mt"><div class="hm-mt-sahne">' +
+      '<div class="hm-mt-slaytlar">' + slaytlar.map(function (n, i) {
+        return '<a class="hm-mt-slayt' + (i ? '' : ' is-acik') + '" data-kat="' + n._kat + '" href="' + adres(n) + '"' + (i ? ' tabindex="-1" aria-hidden="true"' : '') + '>' +
+          '<img src="' + esc(kapak(n)) + '" alt="" width="1200" height="675" ' + (i ? 'loading="lazy"' : 'fetchpriority="high"') + ' decoding="async">' +
+          '<span class="hm-gizli">' + esc(n.title) + '</span></a>';
+      }).join('') + '</div>' +
+      '<div class="hm-mt-numaralar" role="tablist" aria-label="Manşetler">' + slaytlar.map(function (n, i) {
+        return '<button type="button" role="tab" class="hm-mt-no' + (i ? '' : ' is-acik') + '" aria-selected="' + (i ? 'false' : 'true') + '" aria-label="' + (i + 1) + '. manşet: ' + esc(n.title) + '" data-i="' + i + '">' + (i + 1) + '</button>';
+      }).join('') + '</div></div>' +
+      (yan.length ? '<div class="hm-mt-yan">' + yan.map(function (n) {
+        return '<a class="hm-mt-yan-kart" data-kat="' + n._kat + '" href="' + adres(n) + '"><img src="' + esc(kapak(n)) + '" alt="" width="1200" height="675" loading="lazy" decoding="async"><span class="hm-gizli">' + esc(n.title) + '</span></a>';
+      }).join('') + '</div>' : '') + '</div>';
+    var kutu = yer.querySelector('.hm-mt'), aslar = kutu.querySelectorAll('.hm-mt-slayt'), nolar = kutu.querySelectorAll('.hm-mt-no');
+    var etkin = 0, zamanlayici = 0, durdu = false;
+    function ac(i) {
+      etkin = (i + aslar.length) % aslar.length;
+      aslar.forEach(function (a, j) { var on = j === etkin; a.classList.toggle('is-acik', on); a.setAttribute('aria-hidden', String(!on)); a.tabIndex = on ? 0 : -1; });
+      nolar.forEach(function (b, j) { var on = j === etkin; b.classList.toggle('is-acik', on); b.setAttribute('aria-selected', String(on)); });
+    }
+    function kur() { clearInterval(zamanlayici); if (!azHareket && !durdu && aslar.length > 1) zamanlayici = setInterval(function () { ac(etkin + 1); }, 6000); }
+    nolar.forEach(function (b) {
+      var sec = function () { ac(Number(b.getAttribute('data-i'))); };
+      b.addEventListener('mouseenter', sec); b.addEventListener('focus', sec); b.addEventListener('click', sec);
+    });
+    kutu.addEventListener('mouseenter', function () { durdu = true; kur(); });
+    kutu.addEventListener('mouseleave', function () { durdu = false; kur(); });
+    kutu.addEventListener('focusin', function () { durdu = true; kur(); });
+    kutu.addEventListener('focusout', function () { durdu = false; kur(); });
+    kur();
+  }
+
+  function manset(liste) {
+    // Editoryal öncelik: Balıkesir ana manşet, Türkiye seçilmiş 3 haber.
+    var bal = liste.filter(function (n) { return n._kat === 'balikesir'; }).slice(0, 10);
+    var trAday = liste.filter(function (n) { return n._kat !== 'balikesir' && n._kat !== 'dunya'; });
+    var tr = trAday.slice(0, 3);
+    numaraliManset(kok.querySelector('[data-hm-manset-balikesir]'), bal);
+    mansetGrubu(kok.querySelector('[data-hm-manset-turkiye]'), tr);
+  }
+
+  // Masaüstünde manşetin yanındaki saatli akış (mobilde gizli; şerit aynı işi görür).
+  function akis(liste) {
+    var yer = kok.querySelector('[data-hm-akis]'); if (!yer) return;
+    yer.innerHTML = liste.map(function (n) {
+      var t = zaman(n), saat = t ? new Date(t).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '';
+      return '<li data-kat="' + n._kat + '"><a href="' + adres(n) + '"><time datetime="' + tamTarih(n) + '">' + esc(saat) + '</time><span class="hm-kat">' + esc(AD[n._kat]) + '</span><b>' + esc(n.title) + '</b></a></li>';
+    }).join('');
+  }
+
+  function surmanset(liste) {
+    var yer = kok.querySelector('[data-hm-sur]'); if (!yer) return;
+    yer.innerHTML = liste.map(function (n, i) { return kart(n, i % 4); }).join('');
+  }
+
+  function bloklar(gruplar) {
+    var yer = kok.querySelector('[data-hm-bloklar]'); if (!yer) return;
+    var sira = 0;
+    yer.innerHTML = KATEGORILER.filter(function (k) { return gruplar[k[0]].length; }).map(function (k) {
+      var l = gruplar[k[0]], ilk = l[0], gerisi = l.slice(1, 5);
+      return '<section class="hm-blok" data-kat="' + k[0] + '" aria-labelledby="hm-b-' + k[0] + '">' +
+        '<div class="hm-bolum-bas"><div><span class="hm-no" aria-hidden="true">' + ('0' + (++sira)).slice(-2) + '</span><h2 id="hm-b-' + k[0] + '">' + esc(k[1]) + '</h2></div><a href="' + kategoriYolu(k[0]) + '" data-hm-kategori="' + k[0] + '">Tümü →</a></div>' +
+        '<div class="hm-blok-ic">' + kart(ilk, 0, 'hm-buyuk') + (gerisi.length ? '<div class="hm-satirlar">' + gerisi.map(function (n, i) { return satir(n, i + 1); }).join('') + '</div>' : '') + '</div></section>';
+    }).join('');
+  }
+
+  /* ---- Kategori sayfası ---- */
+  function aktifKategori() {
+    var server = document.documentElement.getAttribute('data-bt-haber-kategori') || '';
+    if (server && AD[server]) return server;
+    var m = location.pathname.match(/^\/haberler\/([a-z]+)\/(?:[a-z]+\/)?$/);
+    if (m && AD[m[1]]) return m[1];
+    return new URLSearchParams(location.search).get('kategori') || '';
+  }
+  function kategoriYolu(anahtar) {
+    return anahtar && AD[anahtar] ? '/haberler/' + encodeURIComponent(anahtar) + '/' : '/haberler/';
+  }
+  var tumHaberler = [];
+  // Bölüm üyeliği: ana bölüm ya da ikincil bölüm (sunucu HTML'i ile aynı kural).
+  function bolumde(n, k) { return n._kat === k || (n._ikincil || []).indexOf(k) > -1; }
+  function etiketYaz(n) { return AD[n._kat] + (n._alt ? ' · ' + n._alt : ''); }
+  // Süzgeç konusu: bölümün kendi haberi ise alt konu, ikincil üyeyse ana bölüm adı.
+  var aktifBolum = '';
+  function konuYaz(n) { return n._kat === aktifBolum ? (n._alt || '') : AD[n._kat]; }
+  var ILCELER = { altieylul: 'Altıeylül', karesi: 'Karesi', ayvalik: 'Ayvalık', balya: 'Balya', bandirma: 'Bandırma', bigadic: 'Bigadiç', burhaniye: 'Burhaniye', dursunbey: 'Dursunbey', edremit: 'Edremit', erdek: 'Erdek', gomec: 'Gömeç', gonen: 'Gönen', havran: 'Havran', ivrindi: 'İvrindi', kepsut: 'Kepsut', manyas: 'Manyas', marmara: 'Marmara', savastepe: 'Savaştepe', sindirgi: 'Sındırgı', susurluk: 'Susurluk' };
+  function ilceMetni(n) { return norm((n.title || '') + ' ' + (n.excerpt || '') + ' ' + (n.category || '')); }
+  function ilcede(n, ilce) { return new RegExp('\\b' + ilce + '\\b').test(ilceMetni(n)); }
+  function kategoriManset(n) {
+    return '<article class="hm-kat-manset" data-konu="' + esc(konuYaz(n)) + '"><a href="' + adres(n) + '" data-kat="' + n._kat + '">' +
+      '<figure><img src="' + esc(kapak(n)) + '" alt="' + esc(n.title) + '" decoding="async" fetchpriority="high" width="1200" height="675"></figure>' +
+      '<div class="hm-kat-manset-metin"><span class="hm-ust-bilgi"><span class="hm-kat">' + esc(etiketYaz(n)) + '</span><span class="hm-format">' + esc(kaynakEtiketi(n)) + '</span><time class="hm-zaman" datetime="' + tamTarih(n) + '">' + esc(onceYaz(n)) + '</time></span>' +
+      '<h3>' + esc(n.title) + '</h3><p>' + esc(n.excerpt || '') + '</p></div></a></article>';
+  }
+  function kategoriGoster(anahtar, gecmis) {
+    var gecerli = AD[anahtar] ? anahtar : '';
+    aktifBolum = gecerli;
+    // İlçe sayfası (/haberler/balikesir/edremit/) yalnız ilk yüklemede geçerli;
+    // başka bölüme geçince ilçe süzgeci kalkar.
+    if (gecmis) document.documentElement.removeAttribute('data-bt-haber-ilce');
+    var ilce = gecerli === 'balikesir' ? (document.documentElement.getAttribute('data-bt-haber-ilce') || '') : '';
+    if (ilce && !ILCELER[ilce]) ilce = '';
+    kok.classList.toggle('kategori-modu', !!gecerli);
+    rayIsaretle(gecerli || 'tumu');
+    var bas = document.querySelector('title');
+    if (gecerli) {
+      var bolum = tumHaberler.filter(function (n) { return bolumde(n, gecerli); });
+      var l = ilce ? bolum.filter(function (n) { return ilcede(n, ilce); }) : bolum;
+      var ad = ilce ? ILCELER[ilce] : AD[gecerli];
+      var yer = kok.querySelector('[data-hm-katsayfa]');
+      yer.setAttribute('data-kat', gecerli);
+      var yol = '<nav class="hm-kat-yol" aria-label="Sayfa yolu"><a href="/haberler/" data-hm-kategori="tumu">Haberler</a><span aria-hidden="true">›</span>' +
+        (ilce ? '<a href="/haberler/balikesir/" data-hm-kategori="balikesir">Balıkesir</a><span aria-hidden="true">›</span>' : '') + '<span aria-current="page">' + esc(ad) + '</span></nav>';
+      // Konu çipleri: Balıkesir'de ilçeler (gerçek adres), diğerlerinde alt konu süzgeci.
+      var konular = '';
+      if (gecerli === 'balikesir') {
+        var say = {};
+        bolum.forEach(function (n) { Object.keys(ILCELER).forEach(function (a) { if (ilcede(n, a)) say[a] = (say[a] || 0) + 1; }); });
+        var sirali = Object.keys(say).sort(function (a, b) { return say[b] - say[a]; });
+        if (sirali.length) konular = '<nav class="hm-kat-konular" aria-label="İlçeler"><a href="/haberler/balikesir/"' + (ilce ? '' : ' aria-current="page"') + '>Tüm Balıkesir</a>' +
+          sirali.map(function (a) { return '<a href="/haberler/balikesir/' + a + '/"' + (a === ilce ? ' aria-current="page"' : '') + '>' + esc(ILCELER[a]) + '<small>' + say[a] + '</small></a>'; }).join('') + '</nav>';
+      } else {
+        var altSay = {};
+        l.forEach(function (n) { var k = konuYaz(n); if (k) altSay[k] = (altSay[k] || 0) + 1; });
+        var altlar = Object.keys(altSay).sort(function (a, b) { return altSay[b] - altSay[a]; }).slice(0, 8);
+        if (altlar.length) konular = '<div class="hm-kat-konular" role="group" aria-label="Konuya göre süz"><button type="button" data-hm-konu="" aria-pressed="true">Tümü</button>' +
+          altlar.map(function (k) { return '<button type="button" data-hm-konu="' + esc(k) + '" aria-pressed="false">' + esc(k) + '<small>' + altSay[k] + '</small></button>'; }).join('') + '</div>';
+      }
+      var diger = '<nav class="hm-kat-diger" aria-label="Diğer haber bölümleri"><strong>Diğer bölümler</strong><div>' +
+        KATEGORI_SIRA.filter(function (k) { return k !== gecerli; }).map(function (k) { return '<a href="' + kategoriYolu(k) + '" data-hm-kategori="' + k + '" data-kat="' + k + '">' + esc(AD[k]) + '</a>'; }).join('') + '</div></nav>';
+      yer.innerHTML = yol + '<div class="hm-kat-bas"><h2 aria-label="' + esc(ad) + '">' + esc(ad) + '<span class="hm-golge" aria-hidden="true">' + esc(ad) + '</span></h2><p>' + esc(KATEGORI_ACIKLAMA[gecerli] || 'BTMEDYA Haber Merkezi tarafından kaynak, tarih ve görsel türü kontrol edilerek derlenir.') + '</p><small>' + l.length + ' haber · en yeniden eskiye</small></div>' + konular +
+        (l.length ? kategoriManset(l[0]) + (l.length > 1 ? '<div class="hm-izgara">' + l.slice(1).map(function (n, i) { return kart(n, i % 3, '', true); }).join('') + '</div>' : '') : '<p class="hm-bos">Bu kategoride henüz yayımlanmış haber yok.</p>') + diger;
+      if (bas) bas.textContent = ad + ' Haberleri | BTMEDYA Haber Merkezi';
+      gozle(yer);
+    } else if (bas) bas.textContent = 'BTMEDYA Haber Merkezi | Balıkesir ve Türkiye Gündemi';
+    if (gecmis) {
+      history.pushState({ kategori: gecerli }, '', kategoriYolu(gecerli));
+      window.scrollTo({ top: 0, behavior: azHareket ? 'auto' : 'smooth' });
+    }
+  }
+  // Alt konu süzgeci: sayfa içinde çalışır, yeni adres üretmez (yinelenen URL yok).
+  kok.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-hm-konu]');
+    if (!b) return;
+    var secilen = b.getAttribute('data-hm-konu');
+    var alan = b.closest('[data-hm-katsayfa]'); if (!alan) return;
+    alan.querySelectorAll('[data-hm-konu]').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    alan.querySelectorAll('[data-konu]').forEach(function (el) { el.hidden = !!secilen && el.getAttribute('data-konu') !== secilen; });
+  });
+  var ray = kok.querySelector('.hm-ray-iz'), imlec = kok.querySelector('.hm-imlec');
+  function rayIsaretle(anahtar) {
+    var etiket = kok.querySelector('[data-hm-etkin]');
+    if (etiket) { etiket.textContent = anahtar === 'tumu' ? 'Tümü' : AD[anahtar] || 'Tümü'; etiket.parentNode.setAttribute('data-kat', anahtar); }
+    if (!ray) return;
+    var etkin = null;
+    ray.querySelectorAll('a').forEach(function (a) {
+      var bu = a.getAttribute('data-hm-kategori') === anahtar;
+      if (bu) { a.setAttribute('aria-current', 'page'); etkin = a; } else a.removeAttribute('aria-current');
+    });
+    if (etkin && imlec) {
+      imlec.style.setProperty('--x', etkin.offsetLeft + 'px');
+      imlec.style.setProperty('--w', etkin.offsetWidth + 'px');
+      imlec.style.setProperty('--kat', getComputedStyle(etkin).getPropertyValue('--kat'));
+      var hedef = etkin.offsetLeft - ray.clientWidth / 2 + etkin.offsetWidth / 2;
+      ray.scrollTo({ left: hedef, behavior: azHareket ? 'auto' : 'smooth' });
+    }
+  }
+  // Kategori sistemi v3: bölüm sayfalarını yalnız sunucu çizer (temiz adres,
+  // aynı liste, aynı sayı). Bağlantılar normal sayfa geçişi yapar; eskiden
+  // istemci kendi verisiyle yeniden çiziyor, sayfadaki sayı ve liste sunucu
+  // HTML'inden farklı çıkabiliyordu (Ekonomi: 20 → 12).
+  // Kategori bağlantıları normal sayfa geçişi yapar. Bölüm ve ilçe seçimi
+  // 11 Ekim'den beri tek site menüsünde (kategori-menu.js); portalın ayrı
+  // çekmecesi kaldırıldı, ray düğmesi aynı menüyü HABER başlığında açar.
+
+  window.addEventListener('popstate', function () { kategoriGoster(aktifKategori(), false); });
+
+  /* ---- Hareket: görünür olunca belirme ---- */
+  var gozcu = null;
+  function gozle(alan) {
+    if (azHareket || !('IntersectionObserver' in window)) return;
+    if (!gozcu) gozcu = new IntersectionObserver(function (es) { es.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add('gorundu'); gozcu.unobserve(e.target); } }); }, { rootMargin: '0px 0px -8% 0px' });
+    (alan || kok).querySelectorAll('.hm-gor:not(.gorundu)').forEach(function (el) { gozcu.observe(el); });
+  }
+  // Scroll timeline olmayan tarayıcılar için ilerleme çubuğu.
+  var cubuk = document.querySelector('.hm-ilerleme');
+  if (cubuk && !(window.CSS && CSS.supports && CSS.supports('animation-timeline: scroll()'))) {
+    var cizim = 0;
+    window.addEventListener('scroll', function () {
+      cancelAnimationFrame(cizim);
+      cizim = requestAnimationFrame(function () {
+        var h = document.documentElement.scrollHeight - innerHeight;
+        cubuk.style.setProperty('--hm-oran', h > 0 ? Math.min(1, scrollY / h) : 0);
+      });
+    }, { passive: true });
+  }
+  // Yapışkan ray üst çubuğun hemen altında dursun (62/72 px, temaya göre değişebilir).
+  var ust = document.querySelector('.topbar');
+  if (ust) document.documentElement.style.setProperty('--hm-ust', ust.getBoundingClientRect().height + 'px');
+  // Yayın saati: kanal ekranlarındaki köşe saati; dakika değişince güncellenir.
+  var saat = kok.querySelector('[data-hm-saat]');
+  function saatYaz() { if (saat) saat.textContent = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }); }
+  saatYaz(); setInterval(saatYaz, 15000);
+  var tarih = kok.querySelector('[data-hm-tarih]');
+  if (tarih) tarih.textContent = new Date().toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
+  /* API hata verir veya kapakli guncel haber bulunamazsa yukleniyor yazisini sonsuza dek birakma.
+     RSS ve arsiv, ziyaretcinin haberlere ulasmasi icin saglam bir cikis yolu sunar. */
+  function akisYuklenemedi(temizBos) {
+    var mesaj = temizBos
+      ? '<p class="hm-bos">Son 14 gün içinde doğrulanmış yeni yayın bulunamadı. Eski haberler güncelmiş gibi gösterilmiyor. <a href="/rss.xml">RSS akışını aç</a> veya <a href="/haberler/">haber arşivine göz at</a>.</p>'
+      : '<p class="hm-bos">Güncel haber akışı şu anda alınamıyor. <a href="/rss.xml">RSS akışını aç</a> veya <a href="/haberler/">haber arşivine göz at</a>.</p>';
+    ['[data-hm-manset-balikesir]', '[data-hm-manset-turkiye]'].forEach(function (secici) {
+      var yer = kok.querySelector(secici);
+      if (yer && yer.querySelector('.hm-yedek')) yer.innerHTML = mesaj;
+    });
+    var sur = kok.querySelector('[data-hm-sur]');
+    if (sur && !sur.children.length) sur.innerHTML = mesaj;
+    var akisYer = kok.querySelector('[data-hm-akis]');
+    if (akisYer && !akisYer.children.length) akisYer.innerHTML = '<li><a href="/rss.xml">Haber akışı geçici olarak kullanılamıyor · RSS</a></li>';
+  }
+
+  /* ---- Akışın kurulması ---- */
+  /* Bölüm sayaçları bölüm sayfasıyla aynı kümeyi sayar (tüm yayınlar; akış
+     100 haberle sınırlıyken "Tümü 100" yazıyordu, yayında 166 vardı). */
+  function sayilariYayinla(yayinda) {
+    var sayi = function (k) { return k === 'tumu' ? yayinda.length : yayinda.filter(function (n) { return bolumde(n, k); }).length; };
+    // Portalın ayrı çekmecesi kalktı, tek site menüsü var (kategori-menu.js);
+    // sayılar menüye bu olayla geçer ve bölüm adının yanında görünür.
+    var sayilar = { tumu: yayinda.length, ilce: {} };
+    ['balikesir', 'turkiye', 'dunya', 'gundem', 'ekonomi', 'kultur', 'egitim', 'saglik', 'spor', 'teknoloji', 'yasam'].forEach(function (k) { sayilar[k] = sayi(k); });
+    yayinda.forEach(function (n) { if (n._kat === 'balikesir') Object.keys(ILCELER).forEach(function (a) { if (ilcede(n, a)) sayilar.ilce[a] = (sayilar.ilce[a] || 0) + 1; }); });
+    window.btHaberSayilari = sayilar;
+    document.dispatchEvent(new CustomEvent('bt:haber-sayilari'));
+  }
+
+  async function yukle() {
+    // Ağ/API yanıtı beklenirken sayfanın sonsuza kadar yükleniyor durumda kalmasını önle.
+    // Hem haber API'si hem de görsel künyesi isteği için kısa bir üst sınır uygula.
+    function zamanAsimliFetch(url, options, sure) {
+      var denetleyici = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var zamanlayici = denetleyici ? setTimeout(function () { denetleyici.abort(); }, sure) : null;
+      var ayarlar = Object.assign({}, options || {});
+      if (denetleyici) ayarlar.signal = denetleyici.signal;
+      return fetch(url, ayarlar).finally(function () { if (zamanlayici) clearTimeout(zamanlayici); });
+    }
+    var cevap;
+    try {
+      cevap = await zamanAsimliFetch('/api/news?limit=500&ozet=1', { headers: { Accept: 'application/json' } }, 8000);
+    } catch (e) {
+      akisYuklenemedi();
+      return;
+    }
+    if (!cevap.ok) { akisYuklenemedi(); return; }
+    var veri;
+    try { veri = await cevap.json(); } catch (e) { akisYuklenemedi(); return; }
+    try {
+      var g = await zamanAsimliFetch('/data/haber-kapak-kaynagi.json', { headers: { Accept: 'application/json' } }, 5000);
+      if (g.ok) gorselTuru = await g.json();
+    } catch (e) { /* künye isteği başarısızsa etiket varsayılana düşer */ }
+    // Güncel haber akışı: yayın tarihi zorunlu, gelecek tarihleri ve 14 günden eski kayıtları dışarıda tut.
+    var yayinda = (Array.isArray(veri.items) ? veri.items : []).filter(function (n) { return n.status === 'published'; });
+    var simdi = Date.now(), azamiYas = 14 * 24 * 60 * 60 * 1000;
+    var guncel = yayinda.filter(function (n) {
+      var tarih = Date.parse(String(n.published_at || ''));
+      return Number.isFinite(tarih) && tarih <= simdi + 5 * 60 * 1000 && simdi - tarih <= azamiYas;
+    });
+    if (!guncel.length) { akisYuklenemedi(true); return; }
+    // Kategori kimliği sunucudan gelir (src/kategori-sistemi.js). Yerel
+    // sınıflandırıcı yalnız alan yoksa (eski önbellek, statik yedek) devreye girer.
+    guncel.forEach(function (n) {
+      n._kat = AD[n.kategori_anahtari] ? n.kategori_anahtari : kategori(n);
+      n._ikincil = Array.isArray(n.kategori_ikincil) ? n.kategori_ikincil.filter(function (x) { return AD[x]; }) : [];
+      n._alt = n.kategori_alt || '';
+    });
+    guncel.sort(function (a, b) { return (zaman(b) || 0) - (zaman(a) || 0); });
+    tumHaberler = guncel;
+
+    // Manşet iki ayrı yayın masasıdır: Türkiye + Balıkesir.
+    // Her gruptan ilk 5 haber manşete alınır; aşağıdaki akışta tekrar edilmez.
+    var trManset = guncel.filter(function (n) { return n._kat !== 'balikesir' && n._kat !== 'dunya'; }).slice(0, 3);
+    var balManset = guncel.filter(function (n) { return n._kat === 'balikesir'; }).slice(0, 10);
+    var mansetler = trManset.concat(balManset);
+    var kalan = guncel.filter(function (n) { return mansetler.indexOf(n) < 0; });
+    var surler = kalan.slice(0, 12);
+    var gruplar = {}; KATEGORILER.forEach(function (k) { gruplar[k[0]] = []; });
+    kalan.slice(8).forEach(function (n) { gruplar[n._kat].push(n); });
+    // Bloğu boş kalan kategoriye sürmanşet dışındaki en yeni haberleri ver; yine de tekrar etme.
+    KATEGORILER.forEach(function (k) { if (!gruplar[k[0]].length) gruplar[k[0]] = kalan.filter(function (n) { return n._kat === k[0] && surler.indexOf(n) < 0; }); });
+
+    sayilariYayinla(guncel);
+    serit(guncel);
+    akis(guncel.slice(0, 12));
+    manset(guncel);
+    surmanset(surler);
+    bloklar(gruplar);
+    var yedek = kok.querySelector('[data-hm-yedek]'); if (yedek) yedek.remove();
+    if (!azHareket) document.documentElement.classList.add('hm-hareket');
+    gozle();
+    // Sunucu bölüm sayfasını çizdiyse dokunulmaz; istemci yalnız yedektir.
+    if (!kok.querySelector('[data-hm-katsayfa] .hm-kat-bas')) kategoriGoster(aktifKategori(), false);
+    else gozle(kok.querySelector('[data-hm-katsayfa]'));
+  }
+  rayIsaretle(aktifKategori() || 'tumu');
+  yukle().catch(function (e) { akisYuklenemedi(); console.warn('Haber akışı yüklenemedi', e); });
+
+  /* ---- Arşiv araması ---- */
+  var ara = document.getElementById('archiveSearch');
+  if (ara) {
+    var kartlar = Array.prototype.slice.call(document.querySelectorAll('[data-arsiv]'));
+    var sayi = document.querySelector('[data-arsiv-sayi]');
+    var qParam = new URLSearchParams(location.search).get('q') || '';
+    function arsivAra() {
+      var q = norm(ara.value.trim()), gorunen = 0;
+      kartlar.forEach(function (x) { var u = !q || norm(x.textContent + ' ' + x.getAttribute('data-arsiv')).indexOf(q) > -1; x.hidden = !u; if (u) gorunen++; });
+      if (sayi) sayi.textContent = gorunen + ' arşiv haberi';
+      var next = new URL(location.href);
+      if (ara.value.trim()) next.searchParams.set('q', ara.value.trim()); else next.searchParams.delete('q');
+      history.replaceState(history.state, '', next.pathname + next.search + next.hash);
+    }
+    if (qParam) ara.value = qParam;
+    ara.addEventListener('input', arsivAra);
+    arsivAra();
+  }
 })();

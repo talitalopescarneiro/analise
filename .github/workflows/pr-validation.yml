@@ -18,10 +18,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -36,14 +36,72 @@ jobs:
           test -s public/sitemap.xml
 
           node --check src/worker.js
+          node --check src/autopilot.js
+          node --check src/news-page.js
+          node tools/news-page-d1-quota-fallback.test.mjs
+          node tools/public-media-curation-order.test.mjs
+          node tools/deployment-version-gate.test.mjs
+          node tools/news-page-kv-cache.test.mjs
+          node --check public/admin/admin-menu.js
+          test -s public/admin/taslaklar/index.html
+          python3 - <<'PY'
+          import pathlib, re, subprocess, tempfile
+          for name in ["public/admin/editor/index.html", "public/admin/taslaklar/index.html"]:
+              html = pathlib.Path(name).read_text(encoding="utf-8")
+              for attrs, source in re.findall(r"<script([^>]*)>(.*?)</script>", html, flags=re.I | re.S):
+                  if not source.strip() or re.search(r"application/ld\\+json", attrs, flags=re.I):
+                      continue
+                  with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
+                      f.write(source)
+                      path = f.name
+                  subprocess.run(["node", "--check", path], check=True)
+          print("EDITOR_AND_DRAFTS_INLINE_JS_CHECKED")
+          PY
+          node tools/autopilot-balikesir-category.test.mjs
+          node --check src/news-intelligence.js
+          node tools/news-intelligence-enrichment.test.mjs
+          node tools/autopilot-media-relevance.test.mjs
+          test -s tools/deploy-production.mjs
+          node tools/deploy-production.test.mjs
+          node tools/news-source-extraction-cleanup.test.mjs
+          node --check src/homepage-live-content.js
+          node tools/homepage-live-content.test.mjs
           node --check src/metricool-scheduler.js
           node --check src/sosyal-otomasyon.js
           node tools/sosyal-otomasyon-testi.mjs
           node --check src/sabah-masasi.js
           node tools/sabah-masasi-testi.mjs
+          node --check src/yayin-zinciri.js
+          node tools/yayin-zinciri-testi.mjs
+          node tools/alt-kategori-denetimi.mjs
+          node tools/admin-betik-denetimi.mjs
+          node --check public/admin/yayin/yayin.js
           node --check src/ai-gorunurluk.js
           node tools/ai-gorunurluk-testi.mjs
+          node tools/ai-draft-guardrail-testi.mjs
+          node --check src/sales-router.js
+          node tools/teklif-testi.mjs
+          node tools/temas-testi.mjs
+          test -s migrations/0030_taxonomy_group_key_correction.sql
+          python3 tools/site-os-migration-test.py
+          node tools/marka-kiti-testi.mjs
+          node tools/haber-portali-testi.mjs
+          # Kategori sistemi v3: tek kaynak (src/kategori-sistemi.js) ile portal,
+          # renkler, Sabah Masası, menü ve kapak aracı aynı kalmalı.
+          node --check src/kategori-sistemi.js
+          node tools/kategori-sistemi.mjs --kontrol
+          node tools/admin-giris-testi.mjs
+          # Agency OS browser/access widget is available after admin login; CI verifies source without passwords.
+          grep -q 'id="accessBrowserReadiness"' public/admin/agency-os/index.html
+          grep -q 'loadAccessBrowserReadiness' public/admin/agency-os/agency-os.js
+          grep -q "credentials:'omit'" public/admin/agency-os/agency-os.js
           node --check public/home.js
+          node tools/social-fallback-freshness-test.mjs
+          node --check public/kategori-menu.js
+          node --check public/film-secim.js
+          node --check public/giris-v5.js
+          node --check public/yonetim-cubugu.js
+          node --check public/hero-three-choice.js
           python3 tools/validate-assets.py
           node tools/a11y-denetimi.mjs
           node tools/gerileme-denetimi.mjs
@@ -52,25 +110,32 @@ jobs:
           # yeni kareleri gostermiyor (29 Eylul: 8 trend kapagi listede yoktu).
           node tools/medya-listesi.mjs --kontrol
           node tools/css-denetimi.mjs
+          node tools/mobile-regression-gate.mjs
+          node tools/alan-adi-denetimi.mjs
 
           # node --check her sozdizimi hatasini yakalamiyor: 115a50e'deki
           # /^static\\/.../ regex'i node'dan gecti ama Workers Builds'in
           # esbuild'i reddetti ve 6 commit canliya cikmadi. Ayni paketleyiciyle
           # kuru derleme yapilir; hicbir sey yuklenmez.
-          npx --yes wrangler@4.142.0 deploy --dry-run --outdir "$RUNNER_TEMP/kuru-derleme"
+          npx --yes wrangler@4.142.0 versions upload --dry-run --outdir "$RUNNER_TEMP/kuru-derleme"
 
           grep -q 'mobile-fixes.css' public/index.html
           grep -q 'prefers-reduced-motion' public/mobile-fixes.css
-          grep -q 'Control Center' public/admin/index.html
-          grep -q '/api/admin/control-center' public/admin/index.html
+          # Admin girişi artık yönetim merkezine (agency-os) yönlendiren kabuk (deploy.yml ile aynı kontrol).
+          grep -q '/admin/agency-os/' public/admin/index.html
           grep -q '/kaynak-masasi' wrangler.toml
+          grep -q 'HABER' public/index.html
+          grep -q 'SOSYAL MEDYA' public/index.html
+          grep -q 'TANITIM' public/index.html
+          # Menü bağlantıları public/data/btmedya-taxonomy.js kaynak dosyasından üretilir.
+          grep -q '/haberler/balikesir/' public/data/btmedya-taxonomy.js
+          grep -q '/sosyal-medya/' public/data/btmedya-taxonomy.js
+          grep -q 'niyet=dugun' public/data/btmedya-taxonomy.js
 
           test ! -e .github/workflows/media-smoke.yml
           test ! -e .github/workflows/storage-audit.yml
 
-          # Production'a yalniz Cloudflare Workers Builds dagitir (673c29f).
-          # Hicbir GitHub is akisi "wrangler deploy" calistirmamali; ikinci
-          # bir dagitici canliyi main'den farkli bir surume cekebilir.
-          # (Onceki kontrol "BTMEDYA Production Deploy" adini ariyordu; o is
-          # akisi "Production Verify" olunca her PR kirmiziya dusuyordu.)
-          ! grep -RIlE --exclude=pr-validation.yml 'wrangler(@[^ ]*)? deploy' .github/workflows
+          # Uretim deployu, tekil concurrency ve mevcut token seciciyle
+          # Production Verify workflowundaki kontrollu job tarafindan yapilir.
+          # Diger workflowlarda ikinci bir wrangler deploy edicisi acilmasin.
+          ! grep -RIlE --exclude=pr-validation.yml --exclude=deploy.yml 'wrangler(@[^ ]*)? deploy' .github/workflows

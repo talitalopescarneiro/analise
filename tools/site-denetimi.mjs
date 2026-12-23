@@ -183,6 +183,29 @@ async function seoMetaDenetimi(adresler) {
   notlar.push(`SEO: ${sonuc.length} sayfa temel meta + paylaşım etiketi açısından denetlendi`);
 }
 
+/* ---------- 2c. Kritik ticari/icerik rotalari: sitemap disi yol regressions ---------- */
+async function kritikRotaDenetimi() {
+  const yollar = [
+    '/en/',
+    '/hizmetler/',
+    '/sosyal-medya/',
+    '/video-produksiyon/',
+    '/whatsapp-katalog/',
+    '/vaka-calismalari/',
+    '/reklam-ve-sponsorluk/',
+    '/sosyal-medya-kit/',
+    '/arsiv/',
+  ];
+  const sonuc = await sinirli(yollar.map((yol) => async () => ({
+    yol,
+    status: (await getir(yol)).status,
+  })));
+  for (const x of sonuc) {
+    if (x.status !== 200) hatalar.push(`kritik rota ${x.status} donuyor: ${x.yol}`);
+  }
+  notlar.push(`kritik rotalar: ${sonuc.filter((x) => x.status === 200).length}/${sonuc.length} canli 200`);
+}
+
 /* ---------- 3. Haber kapaklari: her haberin kapagi depoda ve canlida olmali ---------- */
 async function kapakDenetimi() {
   const haberler = JSON.parse(readFileSync('public/data/haberler.json', 'utf8'));
@@ -210,9 +233,17 @@ async function kapakDenetimi() {
 async function dagitimDenetimi() {
   const yas = commitYasiDk();
   const farkli = [];
+  const ana = await getir('/');
+  const anaHtml = await ana.text();
   for (const f of ['home.css', 'home.js', 'styles.css']) {
     if (!existsSync(`public/${f}`)) continue;
-    const r = await getir(`/${f}`);
+    // Public assets are cache-busted in HTML (e.g. /home.js?v=...).
+    // Comparing the unversioned fallback URL can report a false CDN lag
+    // even while the exact asset used by the live page is current.
+    const escaped = f.replace('.', '\\.')
+    const match = anaHtml.match(new RegExp(`(?:src|href)=["'](/${escaped}(?:\\?[^"' >]*)?)["']`, 'i'));
+    const livePath = match?.[1] || `/${f}`;
+    const r = await getir(livePath);
     const canli = ozet(await r.arrayBuffer());
     if (canli !== ozet(readFileSync(`public/${f}`))) farkli.push(f);
   }
@@ -245,6 +276,16 @@ async function altyapiDenetimi() {
   if (saglik.status !== 200 || !/"ok"\s*:\s*true/.test(govde)) {
     hatalar.push(`/api/health saglikli degil (${saglik.status})`);
   }
+  // Baglanti zinciri (btmedya-db Worker'i): D1, R2, admin ve e-posta baglari
+  // ile Workers Builds'in yukledigi surum. Biri dusmusse site acilir ama panel
+  // ya da haber akisi sessizce bozulur.
+  try {
+    const s = JSON.parse(govde);
+    const eksik = ['cms', 'r2', 'admin', 'mail'].filter(k => s[k] !== true);
+    if (eksik.length) hatalar.push(`btmedya-db baglanti zinciri eksik: ${eksik.join(', ')} (/api/health)`);
+    if (!s.surum || !s.surum.id) hatalar.push('btmedya-db surum bilgisi (version_metadata) yok; Workers Builds dagitimi izlenemiyor');
+    else notlar.push(`baglanti zinciri: D1 + R2 + admin + e-posta hazir; surum ${String(s.surum.id).slice(0, 8)} (${s.surum.yuklendi || '?'})`);
+  } catch { hatalar.push('/api/health JSON degil'); }
 
   // Admin API'leri oturum istemeli. 401/403 disinda bir yanit veri sizintisi demek.
   for (const u of ['/api/admin/news', '/api/admin/media', '/api/admin/messages']) {
@@ -258,6 +299,46 @@ async function altyapiDenetimi() {
   if (admin.status === 200) {
     uyarilar.push('/admin/ herkese acik (200). Cloudflare Access arkasinda degil; tek savunma parola + hiz siniri.');
   }
+}
+
+/* ---------- 5b. Canonical alan adi: www ayni icerigi ikinci kez sunmamali ---------- */
+async function canonicalAlanAdiDenetimi() {
+  const r = await getir('https://www.btmedya.com.tr/', { redirect: 'manual' });
+  const location = r.headers.get('location') || '';
+  let hedef;
+  try { hedef = new URL(location); } catch { hedef = null; }
+  const canonical = hedef && hedef.protocol === 'https:' && hedef.hostname === 'btmedya.com.tr' && hedef.pathname === '/';
+  if (![301, 308].includes(r.status) || !canonical) {
+    hatalar.push(`www canonical yonlendirmesi bozuk (${r.status} -> ${location || 'Location yok'})`);
+  } else {
+    notlar.push('canonical alan adi: www -> https://btmedya.com.tr/ kalici yonlendirme');
+  }
+}
+
+/* ---------- 5c. Public haber API'leri: HTTP 200 tek basina yeterli degil ---------- */
+async function haberAkisiDenetimi() {
+  const r = await getir('/api/news?limit=8&ozet=1');
+  if (!r.ok) { hatalar.push(`haber API ${r.status} donuyor`); return; }
+  const data = await r.json().catch(() => null);
+  const items = Array.isArray(data?.items) ? data.items : [];
+  if (!items.length) {
+    hatalar.push('haber API 200 donuyor ancak yayinlanmis haber listesi bos');
+    return;
+  }
+  const eksik = items.filter((x) => !x || !x.slug || !x.title);
+  if (eksik.length) hatalar.push(`haber API'de ${eksik.length} kaydin slug/baslik alani eksik`);
+
+  const kategori = await getir('/api/public/category-feed');
+  if (!kategori.ok) {
+    hatalar.push(`kategori haber API ${kategori.status} donuyor`);
+  } else {
+    const payload = await kategori.json().catch(() => null);
+    const gruplar = Array.isArray(payload?.categories) ? payload.categories : [];
+    const toplam = gruplar.reduce((n, x) => n + Number(x.count || 0), 0);
+    if (!toplam) hatalar.push('kategori haber API 200 donuyor ancak kategori akisi bos');
+    else notlar.push(`kategori haber API: ${gruplar.length} kategori, ${toplam} haber`);
+  }
+  notlar.push(`haber API: ${items.length} kayit, kaynak ${data?.source || 'belirtilmedi'}`);
 }
 
 /* ---------- 6. Vitrin alanlari: depodaki veri API yanitina ulasiyor mu ---------- */
@@ -289,9 +370,12 @@ console.log(`BTMEDYA canli site denetimi — ${SITE}\n`);
 const adresler = await sitemapDenetimi();
 await paylasimDenetimi(adresler);
 await seoMetaDenetimi(adresler);
+await kritikRotaDenetimi();
 await kapakDenetimi();
 await dagitimDenetimi();
 await altyapiDenetimi();
+await canonicalAlanAdiDenetimi();
+await haberAkisiDenetimi();
 await vitrinDenetimi();
 const sure = ((Date.now() - baslangic) / 1000).toFixed(1);
 

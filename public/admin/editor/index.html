@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>BTMEDYA Yönetim Merkezi · Haber Odası</title><meta name="robots" content="noindex,nofollow">
+<style>
+:root{color-scheme:dark;--bg:#050607;--panel:#0d1114;--panel2:#10161a;--line:#202a2f;--text:#f4f7f8;--muted:#8b99a3;--lime:#d9ff3f;--cyan:#64e4ff;--blue:#7cc8ff;--ok:#73e59b;--warn:#ffd166;--bad:#ff7770;--accent:#d9ff3f}
+*{box-sizing:border-box}html,body{margin:0;background:radial-gradient(circle at 82% 0,#15221d 0,#050607 44%);color:var(--text);font:14px/1.5 Manrope,Inter,system-ui,sans-serif}
+body{min-height:100vh}a{color:inherit;text-decoration:none}button,input,textarea,select{font:inherit}button{cursor:pointer}
+.top{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:12px;padding:12px 16px;background:rgba(5,6,7,.92);backdrop-filter:blur(16px);border-bottom:1px solid var(--line)}
+.brand{font-weight:900;letter-spacing:.07em}.brand span{color:var(--lime)}.live{margin-left:auto;color:var(--ok);font-size:11px;display:flex;gap:6px;align-items:center}.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 12px var(--ok)}
+.btn{border:1px solid #2a363c;background:#11171b;color:#edf4f6;border-radius:10px;padding:9px 12px;min-height:42px}.btn.primary{background:var(--lime);color:#0a0d07;border-color:var(--lime);font-weight:900}.btn.blue{border-color:#285365;color:var(--cyan)}.btn.warn{border-color:#65552c;color:var(--warn)}.btn:disabled{opacity:.42;cursor:not-allowed}
+.shell{max-width:1540px;margin:auto;padding:18px}.hero{padding:4px 0 14px}.eyebrow{font:800 10px/1.2 ui-monospace,monospace;letter-spacing:.14em;text-transform:uppercase;color:var(--lime)}h1{font-size:clamp(34px,5vw,62px);line-height:.98;margin:7px 0 10px;letter-spacing:-.04em}.hero p{max-width:920px;color:#b3c0c8;margin:0}
+.commandbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(420px,.9fr);gap:14px}.panel{background:linear-gradient(180deg,rgba(16,21,24,.96),rgba(10,14,17,.96));border:1px solid var(--line);border-radius:18px;padding:16px;box-shadow:0 12px 45px rgba(0,0,0,.22)}.panel h2{font-size:15px;margin:0 0 10px}.panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}.muted{color:var(--muted)}.status{min-height:20px;color:var(--muted);margin-top:8px}.status.ok{color:var(--ok)}.status.err{color:var(--bad)}.status.warn{color:var(--warn)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}.label{display:block;color:#73808a;font:800 10px/1.2 ui-monospace,monospace;letter-spacing:.08em;margin:10px 0 5px}.field{width:100%;background:#080b0d;border:1px solid #263137;color:#f1f5f6;border-radius:10px;padding:11px;outline:none}.field:focus{border-color:#5e747f}
+.badge{display:inline-flex;align-items:center;min-height:27px;padding:5px 9px;border:1px solid #2a373c;background:#11171a;border-radius:999px;font-size:11px}
+.cat-pick{display:flex;align-items:center;gap:8px}.cat-drawer{position:fixed;inset:0;z-index:100;background:#06090bf0;backdrop-filter:blur(16px);padding:18px;overflow:auto}.cat-drawer[hidden]{display:none}.cat-drawer-head{max-width:900px;margin:auto;display:flex;justify-content:space-between;gap:12px;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px}.cat-groups{max-width:900px;margin:14px auto;display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.cat-groups section{background:#0b1013;border:1px solid var(--line);border-radius:15px;padding:12px}.cat-groups section>b{display:block;color:var(--lime);font:800 10px/1.2 ui-monospace,monospace;letter-spacing:.12em;margin-bottom:8px}.cat-groups button{display:block;width:100%;text-align:left;background:#12191d;color:#edf3f5;border:1px solid #26323a;border-radius:9px;padding:11px;margin:6px 0;min-height:44px}.cat-groups button:hover,.cat-groups button:focus{border-color:var(--lime)}
+.score{display:grid;grid-template-columns:88px 1fr;gap:12px;align-items:center}.ring{width:82px;height:82px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--lime) calc(var(--p)*1%),#263137 0)}.ring:after{content:attr(data-score);width:64px;height:64px;border-radius:50%;background:#080b0d;display:grid;place-items:center;font-size:20px;font-weight:900}.checks,.list{display:grid;gap:7px}.check,.item,.suggestion{display:flex;gap:8px;align-items:flex-start;border:1px solid #202b31;padding:9px;border-radius:10px;background:#091013}.check.ok{color:var(--ok)}.check.warn{color:var(--warn)}.suggestion strong{display:block;margin-bottom:3px}.suggestion small,.item small{color:#92a0aa}.ai-box{border:1px solid #30421c;background:linear-gradient(180deg,#10170d,#0a0f0b);border-radius:14px;padding:12px}.ai-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.metric{border:1px solid #263422;border-radius:10px;padding:10px;background:#0d130b}.metric b{display:block;font-size:22px}.metric span{color:#8fa08a;font-size:10px}
+.preview{position:sticky;top:74px}.preview-tabs{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.preview-tabs .btn.active{background:#eaf5ef;color:#08100b;border-color:#eaf5ef}.frame-wrap{background:#151a1d;border-radius:13px;padding:10px;display:flex;justify-content:center;min-height:680px}.frame{width:100%;max-width:680px;height:680px;border:0;border-radius:9px;background:white}.mini{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-top:9px}.mini>div{border:1px solid var(--line);border-radius:9px;padding:9px;background:#090d10}.mini b{display:block;font-size:10px}.mini span{color:#7f8e98;font-size:10px}.published-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}.published-row a{font-size:11px;color:var(--cyan);word-break:break-all}
+.seo-preview{border:1px solid #263137;border-radius:11px;background:#090d10;padding:12px}.seo-title{color:#8ab4f8;font-size:17px}.seo-url{color:#69a66f;font-size:11px}.seo-desc{color:#a8b3ba;font-size:12px;margin-top:4px}.seo-live-meta{margin-top:8px;padding-top:8px;border-top:1px solid #232e34;color:#778690;font-size:10px}
+.intel-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.intel-card{border:1px solid var(--line);border-radius:12px;padding:12px;background:#091013}.intel-card b{display:block}.intel-card small{color:#8c9aa3}.flow{display:flex;gap:7px;flex-wrap:wrap;align-items:center;color:#9ba8b0}.flow span{border:1px solid #29363c;border-radius:999px;padding:6px 9px;background:#0c1317}.footer{padding:24px 0 50px;color:#67757e;font-size:11px;text-align:center}
+@media(max-width:980px){.grid{grid-template-columns:1fr}.preview{position:static}.frame-wrap{min-height:560px}.frame{height:560px}.cat-groups{grid-template-columns:1fr 1fr}}
+@media(max-width:680px){.shell{padding:11px}.top{padding:10px}.row,.ai-grid,.intel-grid{grid-template-columns:1fr}.mini{grid-template-columns:1fr 1fr}.frame-wrap{min-height:480px}.frame{height:480px}.commandbar .btn{flex:1;min-width:130px}.cat-groups{grid-template-columns:1fr}.hero h1{font-size:clamp(30px,11vw,48px)}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+<link rel="stylesheet" href="/admin/admin-menu.css?v=20261008-5"><script src="/admin/admin-menu.js?v=20261008-5" defer></script>
+<style>
+.top-meta{font:800 11px/1.2 ui-monospace,monospace;letter-spacing:.12em;color:#9caab2;padding-top:8px}
+.path-guide{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.path-card{position:relative;display:grid;grid-template-columns:auto 1fr auto;column-gap:10px;align-items:center;min-height:70px;padding:10px 12px;border:1px solid #263137;border-radius:13px;background:#0a1013;text-decoration:none;color:#eef4f6}
+.path-card:hover{border-color:#465a62}.path-card.is-active{border-color:#d9ff3f;background:rgba(217,255,63,.07);box-shadow:inset 3px 0 0 #d9ff3f}
+.path-card span{font:800 9px/1 ui-monospace,monospace;color:#d9ff3f}.path-card b{font-size:13px}.path-card small{grid-column:2;color:#85949d;font-size:10px;margin-top:2px}.path-card i{grid-column:3;grid-row:1/3;font-style:normal;color:#64e4ff}
+.cat-help{display:block;margin-top:4px;color:#7f8d96;font:600 10px/1.3 Manrope,Inter,sans-serif}
+.cat-note{margin:12px 0 0}.cat-groups section{min-height:100%}
+@media(max-width:680px){.top-meta{padding-top:10px}.path-guide{grid-template-columns:1fr}.path-card{min-height:62px}}
+</style><style>
+.cat-tree{max-width:900px;margin:14px auto;display:grid;gap:9px}
+.cat-branch{border:1px solid var(--line);border-radius:15px;background:#0b1013;overflow:hidden}
+.cat-branch.open{border-color:#33443a}
+.cat-branch-head{width:100%;border:0;background:#0d1417;color:#eef3f5;display:flex;align-items:center;justify-content:space-between;text-align:left;padding:13px 14px;min-height:68px}
+.cat-branch-head:hover{background:#11191d}.cat-branch-head>span{display:grid;grid-template-columns:32px 1fr;column-gap:10px;align-items:center}
+.cat-branch-head em{grid-row:1/3;font:800 10px/32px ui-monospace,monospace;text-align:center;color:var(--lime);border:1px solid #33413a;border-radius:8px;height:32px}
+.cat-branch-head b{font-size:13px;letter-spacing:.04em}.cat-branch-head small{grid-column:2;color:#829099;font-size:10px;margin-top:2px}
+.cat-branch-head i{font-style:normal;font-size:19px;color:#8a999f}
+.cat-branch-head[aria-expanded=true]{color:var(--lime)}
+.cat-children{display:grid;grid-template-columns:repeat(2,1fr);gap:7px;padding:9px;border-top:1px solid #202a2f}
+.cat-children[hidden]{display:none}
+.cat-children button{min-height:58px;text-align:left;background:#10171b;color:#edf3f5;border:1px solid #26323a;border-radius:10px;padding:9px 11px}
+.cat-children button:hover,.cat-children button:focus{border-color:var(--lime);background:#131c20}
+.cat-children button b{display:block;font-size:12px}.cat-children button small{display:block;color:#84939c;font-size:10px;margin-top:3px}
+@media(max-width:680px){.cat-children{grid-template-columns:1fr}}
+</style><style>
+/* BTMEDYA AWARD EDITORIAL SYSTEM · functional editorial luxury */
+:root{--bg:#040506;--panel:#0a0e10;--panel2:#0e1417;--line:#1c272d;--line2:#2a383f;--text:#f4f7f8;--muted:#8a98a1;--lime:#d9ff3f;--cyan:#64e4ff;--blue:#9ecbff;--ok:#79e6a0;--warn:#ffd166;--bad:#ff7770;--serif:Georgia,'Times New Roman',serif}
+html{background:#040506;scroll-behavior:smooth}
+body{background:
+ radial-gradient(900px 500px at 82% -8%,rgba(217,255,63,.10),transparent 62%),
+ radial-gradient(760px 500px at 8% 28%,rgba(100,228,255,.055),transparent 65%),
+ linear-gradient(rgba(255,255,255,.018) 1px,transparent 1px),
+ linear-gradient(90deg,rgba(255,255,255,.014) 1px,transparent 1px),#040506;
+ background-size:auto,auto,72px 72px,72px 72px,auto;
+ letter-spacing:-.005em}
+.top{height:62px;padding:0 18px;background:rgba(4,5,6,.82);border-bottom:1px solid rgba(255,255,255,.10)}
+.brand{font-size:12px;letter-spacing:.13em}.brand span{color:var(--lime)}
+.live{font-size:10px;letter-spacing:.08em;text-transform:uppercase}.top-meta{padding-top:0;font-size:9px;color:#68777f}
+.shell{max-width:1560px;padding:34px 24px 60px}
+.hero{position:relative;padding:10px 0 24px;border-bottom:1px solid var(--line)}
+.eyebrow{font-size:9px;letter-spacing:.20em;color:var(--lime)}
+h1{max-width:1000px;font-size:clamp(48px,7.5vw,112px);line-height:.88;letter-spacing:-.065em;margin:12px 0 18px}
+.hero p{max-width:760px;font-size:15px;line-height:1.7;color:#aab7be}
+.hero-rail{display:flex;align-items:center;gap:9px;margin:22px 0 4px;color:#6e7d86;font:800 9px/1 ui-monospace,monospace;letter-spacing:.14em}
+.hero-rail span{display:flex;gap:6px;align-items:center}.hero-rail b{color:var(--lime)}.hero-rail i{font-style:normal;color:#44525a}
+.commandbar{margin-top:16px;gap:7px}.btn{min-height:44px;border-radius:8px;background:rgba(12,17,20,.82);border-color:#27343a;font-size:12px;font-weight:700}.btn.primary{box-shadow:0 0 0 1px rgba(217,255,63,.08),0 8px 30px rgba(217,255,63,.08)}.btn:hover{transform:translateY(-1px);border-color:#53636a}.btn.primary:hover{box-shadow:0 8px 34px rgba(217,255,63,.16)}
+.path-guide{grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);border:1px solid var(--line);margin-top:22px}
+.path-card{min-height:92px;border:0;border-radius:0;background:#080c0e;padding:15px 16px;transition:background .18s ease,transform .18s ease}.path-card:hover{background:#0e1518;transform:none}.path-card.is-active{background:linear-gradient(90deg,rgba(217,255,63,.09),#080c0e);box-shadow:inset 3px 0 0 var(--lime)}
+.path-card span{font-size:9px}.path-card b{font-size:14px;letter-spacing:.02em}.path-card small{font-size:10px}
+.grid{gap:1px;background:var(--line);border:1px solid var(--line);margin-top:24px}.grid>section{background:#050708;padding:14px}.panel{position:relative;background:linear-gradient(180deg,rgba(11,16,18,.96),rgba(7,10,12,.96));border:1px solid #172229;border-radius:12px;padding:18px;box-shadow:none;overflow:hidden}.panel:before{content:'';position:absolute;inset:0 0 auto;height:1px;background:linear-gradient(90deg,var(--lime),transparent 38%);opacity:.35}.panel h2{font-size:16px;letter-spacing:-.02em}.panel-head{margin-bottom:13px}.badge{font-size:9px;letter-spacing:.08em;text-transform:uppercase;border-radius:6px;background:#0c1215}.label{font-size:9px;letter-spacing:.14em;color:#72818a}.field{border-radius:7px;background:#06090b;border-color:#202c32;padding:12px}.field:focus{border-color:var(--lime);box-shadow:0 0 0 2px rgba(217,255,63,.08)}
+.cat-pick .btn{background:#10171a}.cat-pick .badge{color:var(--lime);border-color:#35452a}
+.cat-drawer{background:rgba(3,5,6,.92);backdrop-filter:blur(20px);padding:0}.cat-drawer-head{max-width:1000px;padding:18px 0}.cat-tree{max-width:1000px;margin:18px auto}.cat-branch{border-radius:10px;background:rgba(9,13,15,.88);border-color:#202c32}.cat-branch-head{min-height:76px;background:transparent}.cat-branch-head:hover{background:#0d1417}.cat-branch-head em{border-radius:6px}.cat-children{padding:10px;border-top-color:#1b272d}.cat-children button{border-radius:7px;background:#0a1013;min-height:64px}.cat-children button:hover,.cat-children button:focus{background:#10191d;border-color:var(--lime)}
+.preview{top:78px}.frame-wrap{min-height:720px;background:#070a0c;border:1px solid #172229;padding:12px;border-radius:12px}.frame{height:720px;border-radius:5px}
+.mini{gap:1px;background:var(--line);border:1px solid var(--line)}.mini>div{border:0;border-radius:0;background:#080c0e}
+.ai-box{border-radius:10px;background:linear-gradient(135deg,rgba(217,255,63,.055),rgba(7,12,9,.9));border-color:#263820}.metric{border-radius:7px;background:#080e0a;border-color:#253322}.metric b{font-variant-numeric:tabular-nums}
+.score{padding:4px 0}.ring{filter:drop-shadow(0 0 14px rgba(217,255,63,.12))}
+.flow{border-top:1px solid var(--line);padding-top:14px;font-size:9px;letter-spacing:.08em}.flow span{border-radius:5px;background:#080d10;border-color:#1d2930}
+.footer{font-size:9px;letter-spacing:.08em;text-transform:uppercase}
+@media(max-width:980px){.shell{padding:25px 14px 50px}.grid{grid-template-columns:1fr}.preview{top:auto}.frame-wrap,.frame{height:620px;min-height:620px}}
+@media(max-width:680px){.top{height:56px;padding:0 11px}.top-meta{display:none}.shell{padding:22px 10px 44px}h1{font-size:clamp(43px,14vw,72px)}.hero p{font-size:13px}.hero-rail{overflow:auto;white-space:nowrap}.path-guide{grid-template-columns:1fr}.path-card{min-height:70px}.grid{margin-top:16px}.grid>section{padding:8px}.panel{padding:14px}.frame-wrap,.frame{height:520px;min-height:520px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.btn,.path-card{transition:none}}
+.category-policy{margin-top:12px;border:1px solid #30421c;border-radius:10px;background:linear-gradient(180deg,#10170d,#0a0f0b);padding:11px}.policy-title{color:var(--lime);font-weight:900;font-size:12px}.policy-rule{color:#9aa991;font-size:11px;margin-top:3px}.policy-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}.policy-grid span{border:1px solid #263422;border-radius:7px;padding:7px;background:#0d130b}.policy-grid b{display:block;font-size:18px}.policy-grid small{color:#8fa08a;font-size:9px;text-transform:uppercase}@media(max-width:680px){.policy-grid{grid-template-columns:1fr 1fr}}</style></head>
+<body>
+<header class="top">
+  <div class="brand">BT<span>MEDYA</span> / HABER ODASI</div>
+  <div class="live"><i class="dot"></i> canlı editoryal çalışma alanı</div>
+  <div class="top-meta">BALIKESİR · TÜRKİYE</div>
+</header>
+
+<main class="shell">
+<section class="hero">
+  <div class="eyebrow">NATIONAL NEWSROOM · AI EDITORIAL OS</div>
+  <h1>Yaz. Gör. Ölç. Yayına hazırla.</h1>
+  <p>Aynı ekranda kaynak, AI üretimi, gerçek web önizlemesi, tutma sinyali, trend, SEO ve sosyal dağıtım. AI öneri üretir; editoryal karar ve yayın yetkisi sende kalır.</p>
+  <div class="hero-rail" aria-label="Editoryal yayın akışı">
+    <span><b>01</b> KAYNAK</span><i>→</i><span><b>02</b> ÜRET</span><i>→</i><span><b>03</b> YAYIN</span>
+  </div>
+  <div class="commandbar">
+    <button class="btn primary" id="scan">Kaynakları tara</button>
+    <button class="btn blue" id="draft">AI taslak üret</button>
+    <button class="btn" id="save">Taslak kaydet</button>
+    <button class="btn primary" id="publish">Yayınla</button>
+  </div>
+  <div id="status" class="status">1. Yolu seç → 2. kaynağı doğrula → 3. üret → 4. kontrol et → 5. yayınla.</div>
+  <section class="path-guide" aria-label="BTMEDYA üç ana yol">
+    <a class="path-card is-active" href="/admin/editor/"><span>01</span><b>HABER &amp; MEDYA</b><small>Kaynak · editör · SEO · yayın</small><i>↗</i></a>
+    <a class="path-card" href="/admin/musteri-sosyal/"><span>02</span><b>SOSYAL &amp; DİJİTAL</b><small>İçerik · hesap · SEO · otomasyon</small><i>↗</i></a>
+    <a class="path-card" href="/admin/app.html"><span>03</span><b>MARKA &amp; PRODÜKSİYON</b><small>Medya · proje · portföy · satış</small><i>↗</i></a>
+  </section>
+</section>
+
+<div id="catMenu" class="cat-drawer" hidden role="dialog" aria-modal="true" aria-label="Haber kategori kataloğu">
+  <div class="cat-drawer-head"><div><b>HABER KATEGORİSİ</b><span class="cat-help">Başlığın altındaki seçeneklerden doğrudan ilgili kategoriyi seç.</span></div><button type="button" class="btn" id="catMenuClose">Kapat ×</button></div>
+  <div class="cat-tree" aria-label="Haber kategori ağacı">
+    <section class="cat-branch open">
+      <button type="button" class="cat-branch-head" aria-expanded="true" aria-controls="cat-branch-1"><span><em>01</em><b>YAYIN COĞRAFYASI</b><small>Haberin kapsadığı coğrafya</small></span><i>−</i></button>
+      <div id="cat-branch-1" class="cat-children">
+        <button data-cat="Balıkesir"><b>Balıkesir</b><small>İl ve ilçe gündemi</small></button>
+        <button data-cat="Marmara"><b>Marmara</b><small>Bölgesel gelişmeler</small></button>
+        <button data-cat="Türkiye"><b>Türkiye</b><small>Ulusal gündem</small></button>
+        <button data-cat="Dünya"><b>Dünya</b><small>Uluslararası gelişmeler</small></button>
+      </div>
+    </section>
+    <section class="cat-branch">
+      <button type="button" class="cat-branch-head" aria-expanded="false" aria-controls="cat-branch-2"><span><em>02</em><b>KONU</b><small>Haberin ana konusu</small></span><i>＋</i></button>
+      <div id="cat-branch-2" class="cat-children" hidden>
+        <button data-cat="Gündem"><b>Gündem</b><small>Güncel olaylar ve kamu</small></button>
+        <button data-cat="Ekonomi"><b>Ekonomi</b><small>Para, piyasa ve iş dünyası</small></button>
+        <button data-cat="Eğitim"><b>Eğitim</b><small>Okul, üniversite ve sınav</small></button>
+        <button data-cat="Sağlık"><b>Sağlık</b><small>Sağlık ve yaşam bilgileri</small></button>
+        <button data-cat="Spor"><b>Spor</b><small>Takımlar, maçlar ve spor</small></button>
+        <button data-cat="Kültür · Sanat"><b>Kültür · Sanat</b><small>Kültür, sanat ve etkinlik</small></button>
+        <button data-cat="Yaşam"><b>Yaşam</b><small>Günlük yaşam ve insan hikâyeleri</small></button>
+        <button data-cat="Teknoloji · AI"><b>Teknoloji · AI</b><small>Dijital dünya ve yapay zekâ</small></button>
+      </div>
+    </section>
+    <section class="cat-branch">
+      <button type="button" class="cat-branch-head" aria-expanded="false" aria-controls="cat-branch-3"><span><em>03</em><b>ÜRETİM TÜRÜ</b><small>Haberin üretim biçimi</small></span><i>＋</i></button>
+      <div id="cat-branch-3" class="cat-children" hidden>
+        <button data-cat="Röportaj"><b>Röportaj</b><small>Soru-cevap ve saha görüşmesi</small></button>
+        <button data-cat="Özel Dosya"><b>Özel Dosya</b><small>Derinlemesine haber</small></button>
+        <button data-cat="AI LAB"><b>AI LAB</b><small>Yapay zekâ odaklı içerik</small></button>
+        <button data-cat="Prodüksiyon"><b>Prodüksiyon</b><small>Video ve görsel üretim</small></button>
+        <button data-cat="Medya"><b>Medya</b><small>Medya sektörü ve içerik</small></button>
+      </div>
+    </section>
+  </div>
+  <p class="muted cat-note">Önce ilgili ana başlığı aç, sonra onun içindeki alt kategoriyi seç. Tek tıklama yeterli.</p>
+</div>
+
+<div class="grid">
+<section>
+<div class="panel">
+  <div class="panel-head"><div><div class="eyebrow">01 · HİKÂYE ÇEKİRDEĞİ</div><h2>İçerik çalışma alanı</h2></div><span class="badge">ÖNCE KAYNAK</span></div>
+  <div class="row">
+    <div><label class="label">İÇERİK SINIFI</label><div class="category-policy" id="categoryPolicy"></div><div class="cat-pick"><button type="button" class="btn" id="catMenuBtn" aria-controls="catMenu" aria-expanded="false">Kategoriyi seç</button><span class="badge" id="catCurrent">Balıkesir</span></div><select id="category" class="field" style="display:none"><option>Balıkesir</option><option>Marmara</option><option>Türkiye</option><option>Dünya</option><option>Gündem</option><option>Ekonomi</option><option>Kültür · Sanat</option><option>Eğitim</option><option>Sağlık</option><option>Spor</option><option>Teknoloji · AI</option><option>Yaşam</option><option>AI LAB</option><option>Prodüksiyon</option><option>Medya</option><option>Röportaj</option><option>Özel Dosya</option></select></div>
+    <div><label class="label">YAYIN DURUMU</label><select id="state" class="field"><option value="draft">Taslak</option><option value="published">Yayın</option></select></div>
+  </div>
+  <label class="label">BAŞLIK / HOOK</label><input id="title" class="field" placeholder="Okuru ilk 2 saniyede durduracak başlık">
+  <label class="label">KAYNAK URL</label><input id="source" class="field" placeholder="https://resmi-kaynak...">
+  <label class="label">KAYNAK NOTLARI / SAHA</label><textarea id="sourceText" class="field" rows="5" placeholder="Doğrulanmış bilgi, saha notu, açıklama veya alıntı…"></textarea>
+  <label class="label">ÖZET / META</label><textarea id="excerpt" class="field" rows="3" placeholder="50–170 karakterlik arama ve kart özeti"></textarea>
+  <label class="label">HABER METNİ</label><textarea id="body" class="field" rows="13" placeholder="Haber metnini burada üret, düzenle ve kaynakla ilişkilendir."></textarea>
+  <div class="row"><div><label class="label">KAPAK</label><input id="cover" class="field" placeholder="/assets/...webp"></div><div><label class="label">GÖRSEL HAKKI</label><select id="mediaRights" class="field"><option value="">Seçin</option><option value="btmedya">BTMEDYA arşiv/özgün</option><option value="licensed">Lisanslı kullanım izni</option><option value="cc0">CC0</option><option value="public_domain">Kamu malı</option><option value="cc_by">CC BY</option><option value="cc_by_sa">CC BY-SA</option><option value="ai_original">BTMEDYA özgün AI görseli</option></select></div><div><label class="label">VİDEO</label><input id="video" class="field" placeholder="https://... veya /assets/...mp4"></div></div>
+  <label class="label">SLUG</label><input id="slug" class="field" placeholder="otomatik üretilecek url">
+</div>
+
+<div class="panel" style="margin-top:14px">
+  <div class="panel-head"><div><div class="eyebrow">02 · AI EDİTORYAL COPILOT</div><h2>Yazarken ölç</h2></div><span class="badge">ANLIK</span></div>
+  <div class="ai-box"><div class="ai-grid">
+    <div class="metric"><b id="retention">--</b><span>Tutma sinyali</span></div>
+    <div class="metric"><b id="readability">--</b><span>Okunabilirlik</span></div>
+    <div class="metric"><b id="hook">--</b><span>Hook gücü</span></div>
+  </div><div id="liveSuggestions" class="list" style="margin-top:10px"><div class="suggestion"><strong>AI bekliyor</strong><small>Başlık, giriş ve gövde değiştikçe ikinci görüş burada görünür.</small></div></div><div id="aiLiveStatus" class="status">Yerel sinyal analizi aktif; içerik durduğunda kısa gecikmeyle AI önerisi yenilenir.</div></div>
+  <small class="muted">Tutma sinyali gerçek kullanıcı tutma oranı değildir; editoryal kalite göstergesidir.</small>
+</div>
+
+<div class="panel" id="seo" style="margin-top:14px">
+  <div class="panel-head"><div><div class="eyebrow">03 · SEARCH OS</div><h2>SEO / AEO durumu</h2></div><span class="badge">CANLI</span></div>
+  <div class="score"><div id="ring" class="ring" style="--p:0" data-score="0"></div><div><b id="seoLabel">Henüz analiz edilmedi</b><div class="muted" id="seoHint">Başlık, meta, slug, kaynak, kapak ve derinlik birlikte ölçülür.</div></div></div>
+  <div id="checks" class="checks" style="margin-top:10px"></div>
+  <div class="seo-preview" style="margin-top:10px"><div class="seo-title" id="serpTitle">BTMEDYA haber başlığı</div><div class="seo-url" id="serpUrl">https://btmedya.com.tr/haberler/...</div><div class="seo-desc" id="serpDesc">Arama açıklaması burada görünür.</div><div class="seo-live-meta" id="seoLiveMeta">Başlık 0 · Açıklama 0 · Gövde 0 karakter</div></div>
+</div>
+
+<div class="panel" style="margin-top:14px">
+  <div class="panel-head"><div><div class="eyebrow">04 · İSTİHBARAT</div><h2>Trend + güncel radar</h2></div><span class="badge">CANLI KUYRUK</span></div>
+  <div class="commandbar"><button class="btn" id="trend">Trendleri yenile</button><button class="btn warn" id="finder">Haber adaylarını bul</button></div>
+  <div id="trendList" class="list" style="margin-top:10px"><div class="item"><strong>Trend verisi bekleniyor</strong><small>Güncel haber sinyalleri ve radar sonuçları burada.</small></div></div>
+</div>
+
+<div class="panel" style="margin-top:14px">
+  <div class="panel-head"><div><div class="eyebrow">05 · SOSYAL DAĞITIM</div><h2>Web → sosyal</h2></div><span class="badge">ONAYLI AKIŞ</span></div>
+  <p class="muted">Haberden platforma uygun taslaklar üret. Müşteri içerikleri ayrı çalışma alanına gider; yayın bağlantısı yalnız doğrulanmış hesaplarda açılır.</p>
+  <button class="btn blue" id="social">Sosyal taslak oluştur</button>
+</div>
+</section>
+
+<section class="preview">
+<div class="panel">
+  <div class="panel-head">
+    <div><div class="eyebrow">06 · GERÇEK WEB ÖNİZLEME</div><h2>Yayınlanmış sayfayla yan yana</h2></div>
+    <div class="preview-tabs"><button class="btn active" id="previewDraft" type="button">Taslak</button><button class="btn" id="previewLive" type="button" disabled>Yayındaki</button><button class="btn" id="refreshPreview" type="button">Yenile</button><span class="mut" id="previewState" aria-live="polite">TASLAK</span></div>
+  </div>
+  <div class="frame-wrap"><iframe id="frame" class="frame" title="BTMEDYA gerçek web haber önizlemesi"></iframe></div>
+  <div class="published-row"><span class="muted">Yayındaki URL:</span><a id="publishedLink" href="#" aria-disabled="true">Henüz kaydedilmedi</a></div>
+  <div class="mini"><div><b>SEO</b><span id="miniSeo">0/100</span></div><div><b>Medya</b><span id="miniMedia">Yok</span></div><div><b>Okuma</b><span id="miniRead">0 dk</span></div><div><b>Durum</b><span id="miniLive">Canlı taslak</span></div></div>
+</div>
+
+<div class="intel-grid" style="margin-top:14px">
+  <div class="intel-card"><b>Hızlı kontrol</b><small>Başlık → hook → gövde → kaynak → SEO → yayın.</small></div>
+  <div class="intel-card"><b>Yayın güvenliği</b><small>AI otomatik yayın kararı vermez; yayın eylemi ayrıca onay ister.</small></div>
+</div>
+
+<div class="panel" style="margin-top:14px"><div class="panel-head"><div><div class="eyebrow">07 · AI ÖNERİ MERKEZİ</div><h2>İkinci görüş</h2></div></div><div id="aiAdvice" class="list"><div class="suggestion"><strong>İçeriği yazmaya başlayın</strong><small>Başlık, giriş, paragraf ve görsel değiştikçe öneriler yenilenir.</small></div></div></div>
+
+<div class="panel" style="margin-top:14px"><div class="panel-head"><div><div class="eyebrow">08 · SİSTEM DURUMU</div><h2>GitHub → Cloudflare → D1/R2 → sosyal</h2></div></div><div id="system" class="list"><div class="item"><strong>Kontrol ediliyor...</strong></div></div></div>
+
+<div class="panel" style="margin-top:14px"><div class="panel-head"><div><div class="eyebrow">09 · SON KAYNAKLAR</div><h2>Doğrulanabilir girdiler</h2></div></div><div id="sources" class="list"><div class="item">Kaynak Masası ve güncel radar çıktıları burada listelenir.</div></div></div>
+</section>
+</div>
+<div class="flow" style="margin-top:14px"><span>RADAR</span><i>→</i><span>KAYNAK</span><i>→</i><span>AI</span><i>→</i><span>ÖNİZLE</span><i>→</i><span>SEO</span><i>→</i><span>ONAY</span><i>→</i><span>YAYIN</span><i>→</i><span>ÖLÇ</span></div>
+<div class="footer">BTMEDYA Haber Odası · ulusal yayın için editoryal kontrol merkezi · 2026</div>
+</main>
+<script>
+const $=s=>document.querySelector(s),catMenu=$('#catMenu'),catBtn=$('#catMenuBtn'),catClose=$('#catMenuClose'),catCurrent=$('#catCurrent');function openCat(){catMenu.hidden=false;catBtn.setAttribute('aria-expanded','true');}function closeCat(){catMenu.hidden=true;catBtn.setAttribute('aria-expanded','false');catBtn.focus()}catBtn.onclick=openCat;catClose.onclick=closeCat;catMenu.addEventListener('click',e=>{const head=e.target.closest('.cat-branch-head');if(head){const panel=$('#'+head.getAttribute('aria-controls'));const open=head.getAttribute('aria-expanded')==='true';catMenu.querySelectorAll('.cat-branch-head').forEach(x=>{x.setAttribute('aria-expanded','false');const p=$('#'+x.getAttribute('aria-controls'));if(p)p.hidden=true;});if(!open){head.setAttribute('aria-expanded','true');panel.hidden=false;}return}const b=e.target.closest('[data-cat]');if(!b)return;$('#category').value=b.dataset.cat;catCurrent.textContent=b.dataset.cat;closeCat();scheduleLive()});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!catMenu.hidden)closeCat()});esc=s=>String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])),val=id=>String($(id).value||'').trim();
+function setStatus(t,c=''){const x=$('#status');x.textContent=t;x.className='status '+c}
+function slugify(s){return String(s||'haber').toLocaleLowerCase('tr-TR').replace(/ı/g,'i').replace(/ğ/g,'g').replace(/ü/g,'u').replace(/ş/g,'s').replace(/ö/g,'o').replace(/ç/g,'c').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,120)}
+async function req(url,opt={}){const r=await fetch(url,{credentials:'same-origin',...opt});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j}
+
+let editingNewsId=null, editingStatus='draft', currentArchiveNote='', currentOriginalDate='', currentAuthor='';
+function setEditorValue(selector,value){const el=$(selector);if(el)el.value=value==null?'':String(value)}
+async function loadExistingNews(){
+ const params=new URLSearchParams(location.search),id=Number(params.get('id')||0);
+ if(!Number.isSafeInteger(id)||id<=0)return;
+ editingNewsId=id;
+ setStatus('Mevcut haber yükleniyor…');
+ try{
+  const d=await req('/api/admin/news/'+encodeURIComponent(id)),n=d.item||{};
+  editingStatus=n.status==='published'?'published':'draft';
+  currentArchiveNote=String(n.archive_note||'');
+  currentOriginalDate=String(n.original_date||'');
+  currentAuthor=String(n.author||'');
+  setEditorValue('#title',n.title);setEditorValue('#excerpt',n.excerpt);setEditorValue('#slug',n.slug);
+  setEditorValue('#body',n.body);setEditorValue('#source',n.source_url);setEditorValue('#video',n.video_url);
+  setEditorValue('#cover',n.suggested_cover_url||n.display_cover_url||n.cover_url||'');
+  const category=$('#category'),cat=String(n.category||'').trim();
+  if(category&&cat&&!Array.from(category.options).some(o=>o.value===cat)){const option=document.createElement('option');option.value=cat;option.textContent=cat;category.appendChild(option)}
+  if(category&&cat)category.value=cat;
+  const rightsMatch=currentArchiveNote.match(/MEDYA_HAKKI:([a-z0-9_]+)/i);
+  const rights=(rightsMatch&&rightsMatch[1])||n.suggested_media_rights||'';
+  if($('#mediaRights')&&rights)$('#mediaRights').value=rights;
+  if($('#catCurrent'))$('#catCurrent').textContent=cat||'Haber';
+  renderCategoryPolicy();syncLivePreview();scheduleLive();renderPreview();
+  setStatus(editingStatus==='published'?'Yayındaki haber düzenleme için açıldı.':'Taslak düzenleme için açıldı.','ok');
+ }catch(e){setStatus('Haber yüklenemedi: '+e.message,'err')}
+}
+
+const CATEGORY_RULES={
+ 'Balıkesir':{minWords:250,hook:70,seo:70,label:'Yerel haber · Balıkesir',rule:'İlçe/mahalle, yerel aktör ve somut ayrıntı öncelikli.'},
+ 'Marmara':{minWords:300,hook:70,seo:70,label:'Bölgesel haber · Marmara',rule:'Bölgesel etki ve Balıkesir bağlantısı mümkünse belirtilmeli.'},
+ 'Türkiye':{minWords:350,hook:75,seo:70,label:'Ulusal gündem · Türkiye',rule:'Ulusal etki, kurum ve doğrulanabilir kaynak açık olmalı.'},
+ 'Dünya':{minWords:350,hook:75,seo:70,label:'Dünya gündemi',rule:'Ülke/kurum, tarih ve uluslararası kaynak netleştirilmeli.'},
+ 'Gündem':{minWords:350,hook:75,seo:70,label:'Gündem',rule:'Olayın ne olduğu, nerede/ne zaman olduğu ve etkisi net olmalı.'},
+ 'Ekonomi':{minWords:400,hook:75,seo:70,label:'Ekonomi',rule:'Fiyat, oran, tarih ve resmi veri kaynağı mümkün olduğunca verilmeli.'},
+ 'Eğitim':{minWords:350,hook:70,seo:70,label:'Eğitim',rule:'Kurum, tarih, sınıf/öğrenci etkisi ve resmi kaynak belirtilmeli.'},
+ 'Sağlık':{minWords:400,hook:70,seo:70,label:'Sağlık',rule:'Tıbbi iddia kaynaklı olmalı; kesin teşhis/tedavi dili kullanılmamalı.'},
+ 'Spor':{minWords:300,hook:75,seo:70,label:'Spor',rule:'Takım/oyuncu, skor, organizasyon ve tarih net olmalı.'},
+ 'Kültür · Sanat':{minWords:300,hook:70,seo:70,label:'Kültür · Sanat',rule:'Etkinlik/eser, sanatçı/kurum, tarih ve mekan öne çıkarılmalı.'},
+ 'Yaşam':{minWords:300,hook:72,seo:70,label:'Yaşam',rule:'İnsan hikâyesi ve somut ayrıntılar korunmalı; abartıdan kaçınılmalı.'},
+ 'Teknoloji · AI':{minWords:400,hook:78,seo:70,label:'Teknoloji · AI',rule:'Ürün/model/sürüm/tarih ve mümkünse birincil teknik kaynak belirtilmeli.'},
+ 'Röportaj':{minWords:500,hook:75,seo:70,label:'Röportaj',rule:'Konuşmacı kimliği, doğrudan alıntılar ve bağlam korunmalı.'},
+ 'Özel Dosya':{minWords:700,hook:80,seo:70,label:'Özel dosya',rule:'Çoklu kaynak, bağlam ve özgün veri beklenir.'},
+ 'AI LAB':{minWords:350,hook:78,seo:70,label:'AI LAB',rule:'AI kullanım amacı, model/araç ve gerçeklik sınırı açık tutulmalı.'},
+ 'Prodüksiyon':{minWords:250,hook:75,seo:70,label:'Prodüksiyon',rule:'İşin amacı, formatı, teslimi ve görsel/video kanıtı net olmalı.'},
+ 'Medya':{minWords:300,hook:72,seo:70,label:'Medya',rule:'Sektör, kişi/kurum ve yayın bağlamı kaynakla desteklenmeli.'}
+};
+ function categoryRule(){return CATEGORY_RULES[val('#category')]||{minWords:350,hook:75,seo:70,label:val('#category')||'Haber',rule:'Kaynak, özgünlük, SEO ve yayın güvenliği korunmalı.'}}
+function renderCategoryPolicy(){
+ const r=categoryRule(), el=$('#categoryPolicy'); if(!el)return;
+ el.innerHTML='<div class="policy-title">'+esc(r.label)+'</div><div class="policy-rule">'+esc(r.rule)+'</div><div class="policy-grid"><span><b>'+r.minWords+'</b><small>hedef kelime</small></span><span><b>'+r.hook+'</b><small>hook hedefi</small></span><span><b>'+r.seo+'</b><small>SEO hedefi</small></span></div>';
+}
+function metrics(){const title=val('#title'),desc=val('#excerpt'),body=val('#body'),cover=val('#cover'),source=val('#source'),words=body?body.split(/\s+/).filter(Boolean).length:0,paras=body?body.split(/\n\s*\n/).filter(x=>x.trim()).length:0,rule=categoryRule(),wordRatio=Math.min(1,words/Math.max(1,rule.minWords)),wordScore=Math.round(wordRatio*30),hookScore=Math.min(100,Math.round((title.length>=25?25:10)+(body.length>=120?25:0)+(body.slice(0,220).match(/[?!:]/)?20:5)+(source?15:0)+(cover?15:0))),structure=Math.min(100,Math.round((paras>=4?40:paras*10)+wordScore+(cover?15:0)+(source?15:0))),retention=Math.round((hookScore*.5)+(structure*.5));const readability=Math.max(20,Math.min(100,Math.round(100-Math.max(0,(words/Math.max(1,paras))-28)*2)));const categoryReady=words>=rule.minWords && hookScore>=rule.hook;$('#retention').textContent=retention+'/100';$('#readability').textContent=readability+'/100';$('#hook').textContent=hookScore+'/100';$('#miniRead').textContent=(words?Math.max(1,Math.ceil(words/180)):'0')+' dk';return {title,desc,body,cover,source,words,paras,retention,readability,hookScore,structure,categoryReady,category:val('#category'),categoryRule:rule}}
+function seo(){const title=val('#title'),desc=val('#excerpt'),slug=val('#slug')||slugify(title),body=val('#body'),rule=categoryRule(),wordCount=body?body.split(/\s+/).filter(Boolean).length:0;const checks=[];checks.push([title.length>=10&&title.length<=65,'Başlık uzunluğu',title.length+' karakter']);checks.push([desc.length>=50&&desc.length<=170,'Meta açıklama',desc.length+' karakter']);checks.push([slug.length>=5&&slug.length<=100,'Slug',slug]);checks.push([!!val('#source'),'Kaynak bağlantısı',val('#source')?'Var':'Eksik']);checks.push([!!val('#cover'),'Kapak',val('#cover')?'Var':'Eksik']);checks.push([wordCount>=rule.minWords,'Kategori kelime hedefi',wordCount+' / '+rule.minWords]);let score=Math.round(checks.filter(x=>x[0]).length/checks.length*100);const target=rule.seo;$('#ring').style.setProperty('--p',score);$('#ring').dataset.score=score;$('#seoLabel').textContent='SEO hazırlık skoru: '+score+'/100 · hedef '+target;$('#seoHint').textContent=score===100?'Yayın öncesi temel kontroller tamam.':'Eksik alanları düzeltmeden yayına alma önerilir.';$('#checks').innerHTML=checks.map(x=>`<div class="check ${x[0]?'ok':'warn'}"><b>${x[0]?'✓':'!'}</b><div><strong>${esc(x[1])}</strong><small>${esc(x[2])}</small></div></div>`).join('');$('#serpTitle').textContent=title||'BTMEDYA haber başlığı';$('#serpUrl').textContent='https://btmedya.com.tr/haberler/'+slug;$('#serpDesc').textContent=desc||'Arama açıklaması burada görünür.';$('#seoLiveMeta').textContent='Başlık '+title.length+' · Açıklama '+desc.length+' · Gövde '+body.length+' karakter';$('#miniSeo').textContent=score+'/100';return {score,slug}}
+let previewMode='draft';
+function syncLivePreview(){const slug=val('#slug')||slugify(val('#title'));const url=slug?'https://btmedya.com.tr/haberler/'+encodeURIComponent(slug):'';const a=$('#publishedLink');if(a){a.href=url||'#';a.setAttribute('aria-disabled',String(!url));a.style.opacity=url?'1':'.45';}const b=$('#previewLive');if(b)b.disabled=!url;}
+function renderPreview(){if(previewMode==='live'){const slug=val('#slug')||slugify(val('#title'));if(slug){$('#frame').src='/haberler/'+encodeURIComponent(slug);$('#previewState').textContent='YAYINDAKİ SAYFA';return;}}
+const m=metrics(),s=seo(),title=m.title||'BTMEDYA haber başlığı',cover=m.cover,video=val('#video'),body=m.body||'Haber metni burada görünecek.',cat=val('#category')||'Haber';$('#miniMedia').textContent=cover?'Kapak hazır':(video?'Video hazır':'Yok');const html=`<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#fff;color:#171717;font:16px/1.65 system-ui,-apple-system,Segoe UI,sans-serif}main{max-width:680px;margin:auto;padding:22px}.k{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#5b6f20;font-weight:800}.h{font-size:clamp(28px,5vw,46px);line-height:1.05;margin:8px 0 14px}.meta{color:#777;font-size:12px;margin-bottom:16px}.cover{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:14px;background:#eee}.body{white-space:pre-wrap;font-size:17px}.video{width:100%;margin-top:14px;border-radius:12px}.note{margin-top:18px;padding:10px;background:#f4f7ea;border-radius:10px;font-size:12px}</style></head><body><main><div class="k">${esc(cat)}</div><h1 class="h">${esc(title)}</h1><div class="meta">BTMEDYA Haber Merkezi · canlı taslak</div>${cover?`<img class="cover" src="${esc(cover)}" alt="${esc(title)}">`:''}${video&&/\.(mp4|webm)(\?|$)/i.test(video)?`<video class="video" controls src="${esc(video)}"></video>`:''}<p class="body">${esc(body)}</p><div class="note">Bu ekran kaydedilmemiş taslağın eş zamanlı önizlemesidir. Yayın için ayrıca onay gerekir.</div></main></body></html>`;$('#frame').srcdoc=html;$('#previewState').textContent='Canlı taslak'}
+function localAdvice(){const m=metrics(),a=[];if(m.title.length<25)a.push(['Başlık','Daha somut ve merak uyandıran bir başlık deneyin. 25–65 karakter aralığını hedefleyin.']);if(m.body.length<400)a.push(['Derinlik','Metni doğrulanmış ayrıntılar, bağlam ve etkisi ile genişletin.']);if(!m.body.slice(0,240).match(/[?!:]/))a.push(['Giriş / hook','İlk 1–2 cümlede olayın ne olduğunu ve neden önemli olduğunu netleştirin.']);if(m.paras<4)a.push(['Akış','Kısa paragraflar ve ara geçişlerle mobil okumayı kolaylaştırın.']);if(!m.cover)a.push(['Görsel','Haberin özgün kapak görselini ekleyin. Görsel eklendiğinde önizleme anında değişir.']);if(!m.source)a.push(['Kaynak','Kaynak URL ekleyin ve doğrulanabilirliği koruyun.']);if(!a.length)a.push(['Hazır','Temel editoryal sinyaller güçlü. AI ikinci görüş için çalışıyor.']);$('#liveSuggestions').innerHTML=a.slice(0,5).map(x=>`<div class="suggestion"><strong>${esc(x[0])}</strong><small>${esc(x[1])}</small></div>`).join('');$('#aiAdvice').innerHTML=a.slice(0,6).map(x=>`<div class="suggestion"><strong>${esc(x[0])}</strong><small>${esc(x[1])}</small></div>`).join('')}
+let aiTimer=0,aiBusy=false,lastAi='';async function liveAI(){const title=val('#title'),text=val('#body')||val('#sourceText');if(aiBusy||text.length<80)return;const sig=title+'|'+text.slice(0,1200)+'|'+val('#excerpt');if(sig===lastAi)return;lastAi=sig;aiBusy=true;$('#aiLiveStatus').textContent='AI editoryal önerileri güncelliyor…';try{const d=await req('/api/admin/ai-draft',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title,source:val('#source'),text,mode:'live-assist',category:val('#category')})});const x=d.draft||{};const tips=[];if(x.title&&x.title!==title)tips.push(['Alternatif başlık',x.title]);if(x.excerpt&&x.excerpt!==val('#excerpt'))tips.push(['Meta / özet önerisi',x.excerpt]);if(x.body&&x.body!==text)tips.push(['Metin geliştirme','AI taslağı yeni ayrıntılar ve daha akıcı bir yapı öneriyor. Tam metni görmek için “AI taslak üret” düğmesini kullanın.']);if(!tips.length)tips.push(['AI kontrolü','Mevcut içerik üzerinde belirgin bir ikinci taslak farkı bulunmadı.']);$('#aiAdvice').innerHTML=tips.slice(0,4).map(x=>`<div class="suggestion"><strong>${esc(x[0])}</strong><small>${esc(x[1])}</small></div>`).join('');$('#aiLiveStatus').textContent='AI önerileri güncel. Hiçbiri otomatik uygulanmadı.';$('#aiLiveStatus').className='status ok'}catch(e){$('#aiLiveStatus').textContent='AI canlı önerisi şu anda kullanılamıyor: '+e.message;$('#aiLiveStatus').className='status warn'}finally{aiBusy=false}}
+function scheduleLive(){clearTimeout(aiTimer);renderCategoryPolicy();localAdvice();renderPreview();aiTimer=setTimeout(liveAI,1800)}
+function taxonomyMeta(label){
+ const T=window.BTMEDYA_TAXONOMY;
+ if(!T?.paths)return {taxonomy_path:'haber',taxonomy_group:'haber-bul',taxonomy_item:'gundem'};
+ for(const p of T.paths)for(const g of (p.groups||[]))for(const i of (g.items||[])){
+   if(String(i.label)===String(label)) return {taxonomy_path:p.key,taxonomy_group:g.key,taxonomy_item:i.key};
+ }
+ const fall={Balıkesir:['haber','haber-bul','balikesir'],Türkiye:['haber','haber-bul','turkiye'],Dünya:['haber','haber-bul','dunya'],Gündem:['haber','topic','gundem'],Ekonomi:['haber','topic','ekonomi'],Eğitim:['haber','topic','egitim'],Sağlık:['haber','topic','saglik'],Spor:['haber','topic','spor'],'Kültür · Sanat':['haber','topic','kultur-sanat'],Yaşam:['haber','topic','yasam'],'Teknoloji · AI':['haber','topic','teknoloji-ai'],Röportaj:['haber','derinles','roportaj'],'Özel Dosya':['haber','derinles','ozel-dosya'],'AI LAB':['sosyal','digital-growth','ai-automation'],Prodüksiyon:['tanitim','production','foto-video'],Medya:['tanitim','production','foto-video']};
+ const x=fall[label]||fall.Gündem;return {taxonomy_path:x[0],taxonomy_group:x[1],taxonomy_item:x[2]};
+}
+async function save(publish=false){
+ const s=seo(),title=val('#title');if(!title)return setStatus('Başlık gerekli.','err');
+ const tx=taxonomyMeta(val('#category'));
+ const effectivePublish=publish||editingStatus==='published';
+ const payload={title,slug:s.slug,excerpt:val('#excerpt'),body:val('#body'),category:val('#category'),...tx,
+  author:currentAuthor||'BTMEDYA Haber Merkezi',cover_url:val('#cover'),media_rights:val('#mediaRights'),video_url:val('#video'),
+  source_url:val('#source'),status:effectivePublish?'published':'draft',
+  original_date:currentOriginalDate||new Date().toLocaleDateString('tr-TR'),
+  archive_note:currentArchiveNote||'BTMEDYA AI Editör Masası üzerinden oluşturuldu; kaynak bağlantısı korunur.'};
+ const endpoint=editingNewsId?('/api/admin/news/'+encodeURIComponent(editingNewsId)):'/api/admin/news';
+ const method=editingNewsId?'PATCH':'POST';
+ try{
+  const d=await req(endpoint,{method,headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+  if(d.slug||s.slug)$('#slug').value=d.slug||s.slug;
+  currentArchiveNote=payload.archive_note;
+  editingStatus=effectivePublish?'published':'draft';
+  syncLivePreview();
+  setStatus(editingNewsId
+    ?(effectivePublish?'Yayındaki haber güncellendi.':'Taslak güncellendi.')
+    :(effectivePublish?'Haber yayınlandı ve IndexNow bildirimi başlatıldı.':'Taslak kaydedildi.'),'ok');
+  renderPreview();
+ }catch(e){setStatus('Kaydetme başarısız: '+e.message,'err')}
+}
+async function aiDraft(){const title=val('#title'),source=val('#source'),text=val('#sourceText')||val('#body');if(!title&&!text)return setStatus('AI taslak için başlık veya kaynak notu girin.','warn');setStatus('AI editoryal taslak hazırlıyor...');try{const d=await req('/api/admin/ai-draft',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title,source,text,category:val('#category')})});const x=d.draft||{};if(x.title)$('#title').value=x.title;if(x.excerpt)$('#excerpt').value=x.excerpt;if(x.body)$('#body').value=x.body;scheduleLive();setStatus('AI taslak hazır. Kaynak bilgisi korunarak insan kontrolüne bırakıldı.','ok')}catch(e){setStatus('AI taslak kullanılamadı: '+e.message,'err')}}
+async function scan(){setStatus('Kaynak masası taranıyor...');try{const d=await req('/api/admin/news-finder',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({})});$('#sources').innerHTML=(d.items||[]).slice(0,8).map(x=>`<div class="item"><b>${esc(x.title)}</b><small>${esc(x.category||'')}</small><a href="${esc(x.source)}" target="_blank" rel="noopener">${esc(x.source)}</a></div>`).join('')||'<div class="item">Yeni aday bulunamadı.</div>';setStatus((d.count||0)+' yeni kaynak adayı bulundu.','ok')}catch(e){setStatus('Kaynak taraması başarısız: '+e.message,'err')}}
+async function trends(){try{const d=await req('/api/admin/news-intelligence');const items=d.items||d.queue||[];$('#trendList').innerHTML=items.slice(0,10).map(x=>`<div class="item"><strong>${esc(x.title||x.sorgu||x.topic||'Trend')}</strong><small>${esc(x.category||x.source||x.publisher||'')}</small></div>`).join('')||'<div class="item">Aktif trend kuyruğu boş.</div>'}catch(e){$('#trendList').innerHTML='<div class="item"><strong>Trend verisi oturum gerektiriyor.</strong><small>'+esc(e.message)+'</small></div>'}}
+async function system(){try{const d=await req('/api/admin/control-center');$('#system').innerHTML=`<div class="item"><strong>Site</strong><small>${esc(d.site?.url||'BTMEDYA')} · Worker ${esc(d.site?.worker||'-')}</small></div><div class="item"><strong>Depolama</strong><small>D1 ${d.storage?.d1?'✓':'✗'} · R2 ${d.storage?.r2?'✓':'✗'}</small></div><div class="item"><strong>Metricool</strong><small>${d.metricool?.yapilandirildi?'Bağlı':'Kurulum/doğrulama bekliyor'}</small></div><div class="item"><strong>Otomasyon</strong><small>${esc(d.automation?.cron||'-')}</small></div>`}catch(e){$('#system').innerHTML='<div class="item"><strong>Admin oturumu gerekli</strong><small>'+esc(e.message)+'</small></div>'}}
+async function social(){const title=val('#title')||'BTMEDYA güncel';const text=(val('#excerpt')||val('#body').slice(0,400))+'\n\nDetay: https://btmedya.com.tr/haberler/'+(val('#slug')||slugify(title));try{const d=await req('/api/admin/social',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title,body:text,platforms:['tiktok','youtube-short'],format:'9:16',status:'onayda',source_slug:val('#slug'),media_key:'media/web/hero-story.mp4'})});setStatus('Sosyal taslak oluşturuldu: '+d.id,'ok')}catch(e){setStatus('Sosyal taslak oluşturulamadı: '+e.message,'err')}}
+$('#previewDraft').onclick=()=>{previewMode='draft';$('#previewState').textContent='TASLAK';renderPreview()};$('#previewLive').onclick=()=>{previewMode='live';renderPreview()};
+$('#scan').onclick=scan;$('#draft').onclick=aiDraft;$('#save').onclick=()=>save(false);$('#publish').onclick=()=>{const m=metrics(),s=seo();const target=m.categoryRule.seo;if(!m.categoryReady){setStatus(m.categoryRule.label+' için minimum editoryal eşik karşılanmadı: '+m.words+'/'+m.categoryRule.minWords+' kelime ve '+m.hookScore+'/'+m.categoryRule.hook+' hook gerekiyor.','warn');return}if(s.score<target){setStatus(m.categoryRule.label+' için SEO skoru '+s.score+'/100; hedef '+target+'. Eksikleri tamamlamadan yayın kapısı açılmıyor.','warn');return}const note='Sınıf: '+m.category+' · SEO '+s.score+'/100 · hedef '+target; if(window.confirm('Bu içerik canlıya yayınlanacak. '+note+'. Devam edilsin mi?'))save(true)};$('#trend').onclick=trends;$('#finder').onclick=scan;$('#social').onclick=social;$('#refreshPreview').onclick=renderPreview;
+['#title','#excerpt','#slug','#body','#cover','#video','#source','#sourceText','#category'].forEach(id=>$(id).addEventListener('input',scheduleLive));
+$('#slug').addEventListener('input',()=>{syncLivePreview();if(previewMode==='live')renderPreview();else renderPreview()});const qp=new URLSearchParams(location.search);if(qp.get('kategori')&&document.querySelector('#category option[value="'+CSS.escape(qp.get('kategori'))+'"]')){$('#category').value=qp.get('kategori');$('#catCurrent').textContent=qp.get('kategori')}system();trends();syncLivePreview();scheduleLive();loadExistingNews();
+</script></body></html><!-- SEO live preview is updated by scheduleLive() on every field change. -->

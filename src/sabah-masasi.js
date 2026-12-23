@@ -20,6 +20,7 @@
  */
 
 import { ayarlariOku as sosyalAyarlari } from './sosyal-otomasyon.js';
+import { normalizeContentTaxonomy, saveContentTaxonomy } from './content-taxonomy.js';
 
 const AYAR = 'sabah:ayarlar';
 const RAPOR = 'sabah:son';
@@ -27,26 +28,41 @@ const RAPOR = 'sabah:son';
    denemede başlıklar yarım kalıyor ("Okula Uyumu"), Türkçe ekler bozuluyordu
    ("4-1'lık"). Model değişikliği kalite denetimiyle birlikte kodda yapılır. */
 const MODEL = '@cf/openai/gpt-oss-120b';
+const FALLBACK_MODEL = '@cf/openai/gpt-oss-20b';
+const GEMINI_MODEL = 'gemini-3.8-flash';
 const VARSAYILAN = Object.freeze({
   etkin: true,
   otomatikYayin: true,
   gunlukAzami: 8,
   kategoriler: null // null: hepsi
 });
+const DIS_TIMEOUT_MS = 12000;
+const DETAY_TIMEOUT_MS = 16000;
+const MAX_SOURCE_BYTES = 800000;
+const MAX_IMAGE_BYTES = 6000000;
 
 /* Sitenin 8 kategorisi (public/home.js BTMEDYA_RELEVANCE ile aynı sıra).
    "kategori" haberin D1'deki category alanına yazılan değerdir. */
 export const KATEGORILER = [
-  { anahtar: 'balikesir', kategori: 'Yerel', kaynaklar: ['balikesir-bel', 'cumha-balikesir'] },
-  { anahtar: 'gundem', kategori: 'Gündem', kaynaklar: ['trt-gundem', 'trt-turkiye'] },
-  { anahtar: 'ekonomi', kategori: 'Ekonomi', kaynaklar: ['trt-ekonomi'] },
-  // TRT kültür-sanat akışı günde bir-iki haber veriyor; AA ve Sabah yedek.
-  { anahtar: 'kultur', kategori: 'Kültür', kaynaklar: ['trt-kultur', 'aa-kultur', 'sabah-kultur'] },
-  { anahtar: 'egitim', kategori: 'Eğitim', kaynaklar: ['trt-egitim', 'hurriyet-egitim'] },
-  { anahtar: 'saglik', kategori: 'Sağlık', kaynaklar: ['trt-saglik', 'sabah-saglik'] },
+  { anahtar: 'balikesir', kategori: 'Yerel', kaynaklar: ['balikesir-bel', 'balikesir-valilik', 'btt', 'cumha-balikesir'] },
+  { anahtar: 'gundem', kategori: 'Gündem', kaynaklar: ['trt-gundem', 'trt-turkiye', 'balikesir-valilik'] },
+  // 10 Ekim: site "Türkiye" kategorisini gösteriyordu ama otomasyon beslemiyordu;
+  // kategori zayıf kalıyordu. Ulusal gündem akışıyla beslenir (gundem ile ortak
+  // kaynaklar olabilir; sosyal-dedupe tekrarı ayıklar, haberKategoriAnahtari
+  // ankara/istanbul/meclis/ulusal sinyalini turkiye'ye yönlendirir).
+  { anahtar: 'turkiye', kategori: 'Türkiye', kaynaklar: ['trt-turkiye', 'trt-gundem'] },
+  { anahtar: 'ekonomi', kategori: 'Ekonomi', kaynaklar: ['trt-ekonomi', 'balikesir-bel'] },
+  // TRT kültür-sanat akışı günde bir-iki haber veriyor; AA, Sabah ve belediye yedek.
+  { anahtar: 'kultur', kategori: 'Kültür', kaynaklar: ['trt-kultur', 'aa-kultur', 'sabah-kultur', 'balikesir-bel'] },
+  { anahtar: 'egitim', kategori: 'Eğitim', kaynaklar: ['trt-egitim', 'hurriyet-egitim', 'baun'] },
+  { anahtar: 'saglik', kategori: 'Sağlık', kaynaklar: ['trt-saglik', 'sabah-saglik', 'balikesir-valilik', 'baun'] },
   // TRT spor akışı günlerce güncellenmeyebiliyor; Hürriyet ve Sabah yedek.
-  { anahtar: 'spor', kategori: 'Spor', kaynaklar: ['trt-spor', 'hurriyet-spor', 'sabah-spor'] },
-  { anahtar: 'teknoloji', kategori: 'Yapay Zekâ', kaynaklar: ['trt-teknoloji', 'hurriyet-teknoloji', 'aa-teknoloji'] }
+  { anahtar: 'spor', kategori: 'Spor', kaynaklar: ['trt-spor', 'hurriyet-spor', 'sabah-spor', 'baun'] },
+  { anahtar: 'teknoloji', kategori: 'Teknoloji', kaynaklar: ['trt-teknoloji', 'hurriyet-teknoloji', 'aa-teknoloji', 'baun'] },
+  // 6 Ekim: ulusal haber sitelerindeki Dünya ve Yaşam bölümleri. Yalnız
+  // kurumsal yayıncıların RSS akışları; hassas konu ve iddia kapıları aynen geçerli.
+  { anahtar: 'dunya', kategori: 'Dünya', kaynaklar: ['trt-dunya', 'hurriyet-dunya', 'sabah-dunya'] },
+  { anahtar: 'yasam', kategori: 'Yaşam', kaynaklar: ['trt-yasam', 'sabah-yasam'] }
 ];
 
 const KAYNAK = {
@@ -67,7 +83,16 @@ const KAYNAK = {
   'aa-kultur': { ad: 'Anadolu Ajansı', tur: 'rss', url: 'https://www.aa.com.tr/tr/rss/default?cat=kultur' },
   'aa-teknoloji': { ad: 'Anadolu Ajansı', tur: 'rss', url: 'https://www.aa.com.tr/tr/rss/default?cat=bilim-teknoloji' },
   'sabah-kultur': { ad: 'Sabah', tur: 'rss', url: 'https://www.sabah.com.tr/rss/kultur-sanat.xml' },
-  'sabah-saglik': { ad: 'Sabah', tur: 'rss', url: 'https://www.sabah.com.tr/rss/saglik.xml' }
+  'sabah-saglik': { ad: 'Sabah', tur: 'rss', url: 'https://www.sabah.com.tr/rss/saglik.xml' },
+  'trt-dunya': { ad: 'TRT Haber', tur: 'rss', url: 'https://www.trthaber.com/dunya_articles.rss' },
+  'hurriyet-dunya': { ad: 'Hürriyet', tur: 'rss', url: 'https://www.hurriyet.com.tr/rss/dunya' },
+  'sabah-dunya': { ad: 'Sabah', tur: 'rss', url: 'https://www.sabah.com.tr/rss/dunya.xml' },
+  'trt-yasam': { ad: 'TRT Haber', tur: 'rss', url: 'https://www.trthaber.com/yasam_articles.rss' },
+  'sabah-yasam': { ad: 'Sabah', tur: 'rss', url: 'https://www.sabah.com.tr/rss/yasam.xml' },
+  // Balıkesir yerel radar: kurumların resmi haber/duyuru sayfaları.
+  'balikesir-valilik': { ad: 'Balıkesir Valiliği', tur: 'html', url: 'https://www.balikesir.gov.tr/haberler', base: 'https://www.balikesir.gov.tr' },
+  'baun': { ad: 'Balıkesir Üniversitesi', tur: 'html', url: 'https://balikesir.edu.tr/', base: 'https://balikesir.edu.tr' },
+  'btt': { ad: 'Balıkesir Toplu Taşıma AŞ', tur: 'html', url: 'https://baltus.balikesir.bel.tr/', base: 'https://baltus.balikesir.bel.tr' }
 };
 
 const UA = { 'user-agent': 'Mozilla/5.0 (compatible; BTMEDYA-SabahMasasi/1.0; +https://btmedya.com.tr)' };
@@ -91,18 +116,25 @@ export function hassasMi(metin) { return HASSAS.test(duz(metin)); }
    tanıtımıydı ve Sağlık taslağı olarak çıktı. Metnin başında adı geçen özel
    sağlık markası ya da "Özel ... Hastanesi" varsa aday atlanır. */
 const TANITIM = /\b(dunyagoz|acibadem|memorial|medical park|liv hospital|medipol|florence nightingale|anadolu saglik merkezi|medicana|medline|hisar intercontinental|amerikan hastanesi|american hospital|guven hastanesi|istinye universitesi hastanesi|koc universitesi hastanesi|ozel [a-z]{2,20}( [a-z]{2,20}){0,3} (hastanesi|poliklinigi|klinigi|tip merkezi)|estetik (merkezi|klinigi))\b/;
-export function tanitimMi(metin) { return TANITIM.test(duz(metin)); }
+// 11 Ekim: "Misli üyesi Bursa Hipodromu'nda 90 TL'ye 60.225 TL kazandı" bahis
+// platformunun bülteni haber diye yayına girdi. Platform adı ya da "üyesi …
+// TL kazandı" kalıbı tanıtımdır; TJK koşu sonucu, Spor Toto kararı gibi
+// haberler bu kalıplara uymaz.
+const BAHIS_TANITIM = /\b(misli(\.com)?|nesine(\.com)?|bilyoner|tuttur(\.com)?|oley(\.com)?|birebin|hipodrom\.com|(uyesi|kullanicisi|oyuncusu) .{0,80}\b(tl|lira)(['’]?(ye|ya|lik|luk))? .{0,40}\bkazandi)\b/;
+export function tanitimMi(metin) { const d = duz(metin); return TANITIM.test(d) || BAHIS_TANITIM.test(d); }
 
 /* Kulis, iddia ve transfer söylentisi kesin bilgi gibi yazılmaz; kaynağa
    atfedilir. 29 Eylül Spor taslağı bir transfer iddiasını "hedefliyor" diye
    kesinleştirmiş, piyasa değerini "bonservis" yapmıştı. */
 const KULIS = /\b(iddia\w*|kulis\w*|gundeminde|bombasi|golcu operasyonu|transfer operasyonu|transfer hamlesi|ilgileniyor|kadrosuna katmak istiyor|masada)\b/;
 const ATIF = /\b(gore|iddia\w*|ileri suruldu|one suruldu|haberine|aktardi|yazdi|bildirildi)\b/;
+const KESINLIK = /\b(ortaya cikti|belli oldu|kesinlesti|netlesti|gercek ortaya|perde aralandi|aciga cikti)\b/;
 export function kulisMi(metin) { return KULIS.test(duz(metin)); }
 export function atifVarMi(metin) { return ATIF.test(duz(metin)); }
 const SPOR_KELIME = /\b(futbol|mac|maci|milli takim|uefa|super lig|gol|teknik direktor|transfer|basketbol|voleybol|fenerbahce|galatasaray|besiktas|trabzonspor)\b/;
 
 /* ---------- Ayarlar ve rapor ---------- */
+const KATEGORI_EKLENME = { dunya: '2026-10-06', yasam: '2026-10-06', turkiye: '2026-10-10' };
 export async function sabahAyarlari(env) {
   let k = {};
   const ham = env.KV ? await env.KV.get(AYAR).catch(() => null) : null;
@@ -110,10 +142,24 @@ export async function sabahAyarlari(env) {
   const a = { ...VARSAYILAN, ...k };
   const gecerli = new Set(KATEGORILER.map(x => x.anahtar));
   const secili = Array.isArray(a.kategoriler) ? a.kategoriler.map(String).filter(x => gecerli.has(x)) : null;
+  // Liste bölüm eklenmeden önce kaydedildiyse yeni bölüm dışarıda kalırdı
+  // (seçilmediği için değil, o gün listede olmadığı için). Kayıttan sonra
+  // eklenen bölüm otomatik dahil edilir; kayıttan sonra bilerek çıkarılan
+  // bölüme dokunulmaz. Boş liste zaten "hepsi" demek; ekleme onu daraltırdı.
+  if (secili && secili.length) {
+    const kayit = String(k.kayitTarihi || '');
+    for (const [anahtar, tarih] of Object.entries(KATEGORI_EKLENME))
+      if (gecerli.has(anahtar) && !secili.includes(anahtar) && (!kayit || kayit < tarih)) secili.push(anahtar);
+  }
   return {
     etkin: a.etkin !== false,
-    otomatikYayin: a.otomatikYayin === true,
-    model: MODEL,
+    // Güvenli, kaynak doğrulamalı içerikler otomatik yayınlanabilir; hassas,
+    // tanıtım ve denetimden kalmış içerikler kategoriIsle içinde taslak kalır.
+    otomatikYayin: env.BTMEDYA_AUTO_PUBLISH === 'true' || a.otomatikYayin === true,
+    // Gemini anahtarı mevcutsa birincil motor Gemini; Workers AI yedektir.
+    provider: env.GEMINI_API_KEY ? 'gemini' : 'cloudflare-workers-ai',
+    model: env.GEMINI_API_KEY ? (env.GEMINI_MODEL_ID || GEMINI_MODEL) : (env.AI_PRIMARY_MODEL || MODEL),
+    fallbackModel: env.GEMINI_API_KEY ? (env.AI_PRIMARY_MODEL || MODEL) : (env.AI_FALLBACK_MODEL || FALLBACK_MODEL),
     gunlukAzami: Math.max(1, Math.min(8, Number(a.gunlukAzami) || 8)),
     // Boş seçim "hiçbiri" değil "hepsi" sayılır: yanlışlıkla boşaltılan
     // liste sabah akışını sessizce durdurmasın.
@@ -123,7 +169,7 @@ export async function sabahAyarlari(env) {
 export async function sabahAyarlariYaz(env, b) {
   if (!env.KV) throw new Error('KV yapılandırılmadı');
   const { model, ...yeni } = { ...(await sabahAyarlari(env)), ...(b || {}) };
-  await env.KV.put(AYAR, JSON.stringify(yeni));
+  await env.KV.put(AYAR, JSON.stringify({ ...yeni, kayitTarihi: new Date().toISOString() }));
   return sabahAyarlari(env);
 }
 export async function sabahRaporu(env) {
@@ -136,10 +182,38 @@ function xml(s) { return String(s || '').replace(/<!\[CDATA\[|\]\]>/g, '').repla
 function etiketsiz(s) { return xml(String(s || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim(); }
 function al(blok, tag) { const m = blok.match(new RegExp('<' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)<\\/' + tag + '>', 'i')); return m ? xml(m[1]).trim() : ''; }
 
-async function getir(url, ms = 15000) {
+async function sinirliBaytOku(r, maxBytes) {
+  const length = Number(r.headers.get('content-length'));
+  if (Number.isFinite(length) && length > maxBytes) throw new Error('yanıt gövdesi sınırı aşıldı');
+  if (!r.body) return new Uint8Array(await r.arrayBuffer());
+  const reader = r.body.getReader(), parcalar = [];
+  let toplam = 0;
+  try {
+    while (true) {
+      const x = await reader.read();
+      if (x.done) break;
+      toplam += x.value.byteLength;
+      if (toplam > maxBytes) {
+        await reader.cancel();
+        throw new Error('yanıt gövdesi sınırı aşıldı');
+      }
+      parcalar.push(x.value);
+    }
+  } finally { reader.releaseLock(); }
+  const out = new Uint8Array(toplam);
+  let at = 0;
+  for (const p of parcalar) { out.set(p, at); at += p.byteLength; }
+  return out;
+}
+
+async function sinirliMetinOku(r, maxBytes) {
+  return new TextDecoder().decode(await sinirliBaytOku(r, maxBytes));
+}
+
+async function getir(url, ms = DIS_TIMEOUT_MS) {
   const r = await fetch(url, { headers: UA, redirect: 'follow', signal: AbortSignal.timeout(ms) });
   if (!r.ok) throw new Error(url + ' ' + r.status);
-  return r.text();
+  return sinirliMetinOku(r, MAX_SOURCE_BYTES);
 }
 
 /* Google Trends günlük akışı: sorgu, tahmini trafik ve haber başlıkları. */
@@ -172,17 +246,68 @@ function belediyeOgeleri(t) {
   return out.slice(0, 12);
 }
 
+/* Kurumların RSS vermediği yerel kaynaklar için güvenli HTML listeleyici.
+   Yalnız başlık + kurum içi bağlantı toplar; ayrıntılar metinCek'te kaynaktan
+   tekrar okunur. Dış bağlantılar ve menü linkleri alınmaz. */
+function htmlListeOgeleri(t, base, prefixes) {
+  const gorulen = new Set(), out = [];
+  const hrefRe = /href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  for (const m of t.matchAll(hrefRe)) {
+    const raw = String(m[1] || '').trim();
+    const text = etiketsiz(m[2] || '');
+    if (!text || text.length < 12 || text.length > 220) continue;
+    let u;
+    try { u = new URL(raw, base); } catch { continue; }
+    if (u.origin !== new URL(base).origin) continue;
+    if (!prefixes.some(p => u.pathname.startsWith(p))) continue;
+    if (gorulen.has(u.href)) continue;
+    if (/^(duyurular|haberler|anasayfa|iletisim|ara|detay|devamını oku|tümü)$/i.test(text)) continue;
+    gorulen.add(u.href);
+    out.push({ baslik: text, link: u.href, ozet: '', tarih: '' });
+  }
+  return out.slice(0, 20);
+}
+
+function kaynakGuveni(id) {
+  if (['balikesir-bel', 'balikesir-valilik', 'btt', 'baun'].includes(id)) return 4;
+  if (id.startsWith('trt-') || id.startsWith('aa-')) return 3;
+  if (id.startsWith('hurriyet-') || id.startsWith('sabah-')) return 2;
+  return 1;
+}
+
 async function kaynakOku(id) {
   const k = KAYNAK[id];
   const t = await getir(k.url);
-  const ogeler = k.tur === 'bel' ? belediyeOgeleri(t) : rssOgeleri(t);
-  return ogeler.slice(0, 25).map(o => ({ ...o, kaynakId: id, kaynakAd: k.ad }));
+  const ogeler = k.tur === 'bel'
+    ? belediyeOgeleri(t)
+    : k.tur === 'html'
+      ? htmlListeOgeleri(t, k.base || k.url, k.base?.includes('balikesir.edu.tr') ? ['/haberler/', '/duyurular/'] : ['/haberler/'])
+      : rssOgeleri(t);
+  return ogeler.slice(0, 25).map(o => ({
+    ...o,
+    kaynakId: id,
+    kaynakAd: k.ad,
+    kaynakGuven: kaynakGuveni(id)
+  }));
+}
+
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length), next = { value: 0 };
+  async function worker() {
+    while (true) {
+      const i = next.value++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i], i);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return out;
 }
 
 /* Haber sayfasından başlık, tarih ve paragraflar. Genel ayrıştırıcı:
    script/stil/menü atılır, 60 karakterden uzun <p>'ler toplanır. */
 export async function metinCek(url) {
-  let t = await getir(url, 20000);
+  let t = await getir(url, DETAY_TIMEOUT_MS);
   const baslik = etiketsiz((t.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1] || (t.match(/<meta property="og:title" content="([^"]*)"/i) || [])[1] || '');
   const tarih = (t.match(/"datePublished"\s*:\s*"([^"]+)"/) || t.match(/(\d{2}\.\d{2}\.20\d{2})/) || [])[1] || '';
   const spot = etiketsiz((t.match(/<meta name="description" content="([^"]*)"/i) || [])[1] || '');
@@ -346,6 +471,13 @@ export function kaliteDenetimi(y, kaynakMetin = '', kaynakOzet = '') {
   if (kulisMi(kaynakOzet || String(kaynakMetin).slice(0, 600)) && !atifVarMi([baslik, spot, (y.paragraflar || [])[0] || ''].join(' '))) {
     sorun.push('kaynak bir iddia/kulis aktarıyor ama başlık, spot ve ilk paragrafta kaynağa atıf yok ("... haberine göre")');
   }
+  // İddia aktaran kaynakta başlık kesinlik bildiremez: "nedeni ortaya çıktı"
+  // dediğimizde Hürriyet'in "iddia"sını doğrulanmış bilgi gibi sunduk (Kökçü,
+  // 3 Ekim). Gövdedeki tek bir "bildirildi" atıf sayıldığı için yukarıdaki
+  // kural bunu kaçırdı; başlığın kendisi ya atıf taşımalı ya kesinlik iddia etmemeli.
+  if (kulisMi(kaynakOzet || String(kaynakMetin).slice(0, 600)) && KESINLIK.test(duz(baslik)) && !atifVarMi(baslik) && !/^[^:]{2,40}:\s/.test(baslik)) {
+    sorun.push('kaynak bir iddia aktarıyor ama başlık bunu kesinleşmiş gibi sunuyor ("ortaya çıktı", "belli oldu"); başlıkta kaynağa atıf yapın ya da kesinlik ifadesini kaldırın');
+  }
   const ay = kucukAyAdi([baslik, spot, govde].join(' '));
   if (ay) sorun.push(`tarih bildiren ay adı küçük yazılmış: "${ay}" (TDK: büyük harfle)`);
   const tekrar = tekrarEdenIfade(y.paragraflar || []);
@@ -357,31 +489,50 @@ export function kaliteDenetimi(y, kaynakMetin = '', kaynakOzet = '') {
 
 /* ---------- Yazım (Workers AI) ---------- */
 function yonerge(kategori) {
+  // 10 Ekim (kullanıcı isteği): "ulusal ödüllü rakiplerin haber yazma stili,
+  // Balıkesir rakiplerinden daha iyi". Doğruluk kuralları aynen korunur;
+  // üstüne haber açısı (ters piramit), güçlü dil ve genişletilmiş klişe
+  // yasağı eklenir. Yerel haberde Balıkesir/ilçe önceliği prompt'a bağlanır.
+  const yerel = /bal[ıi]kesir|yerel|gundem|gündem/i.test(String(kategori || ''));
   return [
-    'Sen BTMEDYA haber merkezinin kıdemli editörüsün. Görevin, verilen KAYNAK METİN\'den yayına hazır, özgün bir Türkçe haber yazmak.',
+    'Sen BTMEDYA haber merkezinin kıdemli editörüsün ve ulusal ölçekte ödüllü bir haber dili hedefliyorsun. Görevin, verilen KAYNAK METİN\'den yayına hazır, özgün ve güçlü bir Türkçe haber yazmak: Balıkesir\'in yerel gücünü ulusal gazetecilik standardıyla birleştir.',
     '',
-    'DOĞRULUK',
+    'DOĞRULUK (taviz yok)',
     '1. Yalnız kaynak metinde açıkça yazan bilgiyi kullan. Kaynakta olmayan rakam, tarih, isim, unvan, kurum, alıntı, yorum ya da tahmin ekleme.',
     '2. Kaynaktaki rakamları kaynaktaki biçimiyle yaz (örn. "108 bin 321", "yüzde 24"). Rakamı yazıya çevirme, yuvarlama, hesaplama yapma.',
-    '3. Kişi ve kurum adlarını kaynaktaki yazımla ver. Unvanı kaynakta yoksa unvan uydurma.',
+    '3. Kişi ve kurum adlarını kaynaktaki yazımla ver. Unvanı kaynakta yoksa uydurma. Bir adı ya da bilgiyi, kaynakta bağlı olduğundan başka bir kişi, kurum ya da zamana bağlama.',
     '4. Alıntı yalnız kaynakta tırnak içinde geçiyorsa, kime ait olduğu belirtilerek aynen kullanılabilir.',
+    '5. İddia, kulis, söylenti ya da tek kaynaklı bilgi kesin gibi yazılmaz: başlıkta ve ilk paragrafta kaynağa atfet ("Hürriyet\'in haberine göre", "iddiaya göre"). Piyasa değeri, bonservis, maaş gibi kavramları birbirine dönüştürme.',
     '',
-    'DİL VE BİÇİM',
-    '5. BAŞLIK: 55-95 karakter, yüklemi olan tam bir haber cümlesi; özne + ne oldu. Cümle düzeninde yaz: yalnız ilk harf ve özel adlar büyük. Ünlem, soru, "şok", "flaş" yok. Kötü örnek: "Okula Uyumu". İyi örnek: "Balıkesir\'de tarım fuarı dört günde 108 bin ziyaretçiyi ağırladı".',
-    '6. SPOT: 1-2 cümle, 140-260 karakter; başlığı tekrarlamadan haberin en önemli bilgisini ve bağlamını versin.',
-    '7. GÖVDE: 4-6 paragraf, her biri 2-4 cümle. İlk paragraf 5N1K\'yı (ne, kim, nerede, ne zaman, nasıl, neden) yanıtlasın; sonrakiler ayrıntı, bağlam ve varsa açıklamaları versin. Kaynağın cümlelerini kopyalama; kendi cümlelerinle yeniden kur.',
-    '8. Türkçe ekleri doğru yaz: özel adlara ek kesme işaretiyle (Balıkesir\'de, TRT\'nin); skorlar "4-1\'lik", "2-0\'lık" biçiminde; sayılara gelen ekler okunuşa göre (3\'te, 5\'i, 1990\'lı).',
-    '9. Tarafsız, sade, ajans dili. Sıfat yığını, klişe ve pazarlama dili yok.',
-    '10. Belirli bir tarih bildiren ay ve gün adları büyük harfle başlar: "30 Eylül", "4 Ekim Cuma"; başlıkta da.',
-    '11. Kaynak bir iddia, kulis ya da transfer söylentisi aktarıyorsa bunu kesin bilgi gibi yazma: başlıkta ve ilk paragrafta kaynağa atfet ("Hürriyet\'in haberine göre", "iddia edildi"). Piyasa değeri, bonservis, maaş gibi kavramları birbirine dönüştürme.',
-    '12. Kaynakta olmayan değerlendirme ya da sonuç cümlesi ekleme ("bu hamleyle ... amaçlıyor", "... umuyor" gibi). Gövdeyi kaynaktaki bilgi bitince bitir.',
+    'HABER AÇISI (ulusal standart)',
+    '6. Ters piramit: en önemli, en sonuç doğuran olguyu en başa koy; kronolojiyle başlama. Okur ilk cümlede "ne oldu ve bu neden önemli" sorusunun yanıtını alsın.',
+    '7. İlk cümle somut olsun: özne + güçlü fiil + en çarpıcı olgu ya da rakam. "Bilindiği üzere", "söz konusu", "ilgili" gibi ısınma ve dolgu ifadeleriyle başlama.',
+    '8. İkinci ya da üçüncü paragrafta kısa bir "neden önemli" paragrafı kur: gelişmenin okura, Balıkesir ekonomisine veya günlük yaşamına ya da daha geniş bağlama etkisini YALNIZ kaynaktaki olgularla açıkla.',
+    (yerel
+      ? '9. Yerel haberde Balıkesir\'i ve varsa ilçe/mahalle adını öne çıkar; olayın yerel okur için somut sonucunu (ulaşım, fiyat, hizmet, iş, güvenlik) göster.'
+      : '9. Ulusal ya da dünya haberinde Balıkesir veya Türkiye bağlantısı kaynakta varsa kısaca kur; yoksa bağlantı zorlama.'),
+    '',
+    'DİL VE BİÇİM (güçlü, sade, ulusal)',
+    '10. Etken çatı ve somut fiil kullan: "gerçekleştirildi / hayata geçirildi" yerine "yapıldı / açıldı / başladı". Resmî-bürokratik kalıpları çöz.',
+    '11. Şu klişe ve PR dilini KULLANMA: "dikkat çekti", "yoğun ilgi gördü", "göz doldurdu", "renkli görüntüler", "start aldı", "hayata geçirildi", "bir hayli", "vatandaşlar tarafından", "adeta", "tam anlamıyla", "bilindiği gibi". Sıfat yığını ve abartı yapma.',
+    '12. BAŞLIK: 55-95 karakter, yüklemi olan tam bir haber cümlesi; özne + ne oldu + varsa rakam. Cümle düzeninde yaz: yalnız ilk harf ve özel adlar büyük. Ünlem, soru, "şok", "flaş" yok. Merak uyandırsın ama tık tuzağı olmasın. İyi örnek: "Balıkesir\'de tarım fuarı dört günde 108 bin ziyaretçiyi ağırladı". Kötü örnek: "Okula Uyumu".',
+    '13. SPOT: 1-2 cümle, 140-260 karakter; başlığı tekrarlamadan haberin ikinci en önemli bilgisini ve bağlamını ekle (deck gibi).',
+    '14. GÖVDE: 4-6 paragraf, her biri 2-4 cümle. İlk paragraf 5N1K\'yı (ne, kim, nerede, ne zaman, nasıl, neden) yanıtlasın; sonraki paragraflar ayrıntı, "neden önemli" ve varsa açıklamaları versin. Her paragraf tek bir fikre odaklansın. Kaynağın cümlelerini kopyalama; kendi cümlelerinle yeniden kur.',
+    '15. Türkçe ekleri doğru yaz: özel adlara ek kesme işaretiyle (Balıkesir\'de, TRT\'nin); skorlar "4-1\'lik", "2-0\'lık"; sayılara gelen ekler okunuşa göre (3\'te, 5\'i, 1990\'lı). Belirli bir tarih bildiren ay ve gün adları büyük başlar: "30 Eylül", "4 Ekim Cuma" (başlıkta da).',
+    '16. Kaynakta olmayan değerlendirme ya da sonuç cümlesi ekleme ("bu hamleyle ... amaçlıyor", "... umuyor" gibi). Gövdeyi kaynaktaki bilgi bitince bitir; yapay kapanış cümlesi yazma.',
     '',
     'EK ALANLAR',
-    '13. vurgu_deger: kaynakta aynen geçen en çarpıcı rakam (örn. "108 bin", "1-4"); yoksa boş bırak. vurgu_etiket: bu rakamın ne olduğu, en fazla 6 kelime.',
-    '14. gorsel_anahtar: haberi temsil edecek, İNSAN YÜZÜ İÇERMEYEN bir nesne ya da mekân fotoğrafı için 2-4 kelimelik İNGİLİZCE arama ifadesi (örn. "agricultural fair tractors", "hospital corridor"). Kişi adı, marka, logo yazma.',
+    '17. vurgu_deger: kaynakta aynen geçen en çarpıcı rakam (örn. "108 bin", "1-4"); yoksa boş bırak. vurgu_etiket: bu rakamın ne olduğu, en fazla 6 kelime.',
+    '18. gorsel_anahtar: haberle doğrudan ilgili, lisanslı/temsili bir görsel için 2-6 kelimelik arama ifadesi yaz. Kaynakta adı geçen kişi, kurum, ilçe veya konu haberi temsil ediyorsa adı ve bağlamı kullan (örn. "Ahmet Akin Balikesir municipality", "Bandirmaspor stadium", "agricultural fair tractors"). Kaynakta doğrulanmayan kişiyi görsele ekleme; kişiye ait fotoğraf bulunamazsa konu, kurum binası veya olay yeri görseline dön.',
+    '',
+    '19. KAPAK METNİ (haber kapağının dört katmanı; yalnız kaynakta yazan olgu, ima ve suçlama yok, soru ya da ünlem yok):',
+    '    kapak_ust: bağlam/kaynak satırı, en fazla 40 karakter, cümle düzeninde (örn. "Ali Hikmet Paşa\'da 24-27 Eylül", "Valilik açıkladı").',
+    '    kapak_kanca: haberin en çarpıcı doğrulanmış rakamı ya da olgusu, en fazla 22 karakter (örn. "350 marka", "1-4", "Kontrol altında").',
+    '    kapak_ana: haberin öznesi, en fazla 28 karakter (örn. "Balıkesir Tarım Fuarı").',
+    '    kapak_vurgu: ne oldu, en fazla 34 karakter (örn. "Kapılarını açtı").',
     '',
     'Kategori: ' + kategori + '.',
-    'YANIT: Yalnız tek bir JSON nesnesi döndür; açıklama, kod bloğu ya da başka metin ekleme. Anahtarlar: "baslik" (metin), "spot" (metin), "paragraflar" (metin dizisi), "vurgu_deger" (metin), "vurgu_etiket" (metin), "gorsel_anahtar" (metin).'
+    'YANIT: Yalnız tek bir JSON nesnesi döndür; açıklama, kod bloğu ya da başka metin ekleme. Anahtarlar: "baslik" (metin), "spot" (metin), "paragraflar" (metin dizisi), "vurgu_deger" (metin), "vurgu_etiket" (metin), "gorsel_anahtar" (metin), "kapak_ust", "kapak_kanca", "kapak_ana", "kapak_vurgu" (metin).'
   ].join('\n');
 }
 
@@ -428,8 +579,174 @@ function temizle(j) {
     paragraflar: (Array.isArray(j.paragraflar) ? j.paragraflar : String(j.paragraflar || '').split(/\n{2,}/))
       .map(tek).filter(p => p.length > 30).slice(0, 8),
     vurgu: { deger: tek(j.vurgu_deger).slice(0, 14), etiket: tek(j.vurgu_etiket).slice(0, 60) },
-    gorselAnahtar: String(j.gorsel_anahtar || '').replace(/[^a-zA-Z ]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
+    gorselAnahtar: String(j.gorsel_anahtar || '').replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80),
+    kapak: {
+      ust: tek(j.kapak_ust).replace(/[!?]+/g, '').slice(0, 48),
+      kanca: tek(j.kapak_kanca).replace(/[!?]+/g, '').slice(0, 26),
+      ana: tek(j.kapak_ana).replace(/[!?]+/g, '').slice(0, 40),
+      vurgu: tek(j.kapak_vurgu).replace(/[!?]+/g, '').slice(0, 44)
+    }
   };
+}
+
+/* Kapak metni (11 Ekim, kapak v3): Sabah Masası haberle birlikte kapağın dört
+   katmanını yazar; kapak üretimi (tools/kapak-otomasyonu.py, GitHub Actions)
+   bunu /api/news'ten okur. Kaynakta olmayan sayı taşıyan alan haberi
+   düşürmez, yalnız o alan atılır (kapak onu başlıktan türetir). Tablo
+   çalışma anında kurulur; migration sırası beklenmez. */
+export function kapakMetniSuz(kapak, kaynakMetin) {
+  const temiz = {};
+  for (const [alan, deger] of Object.entries(kapak || {})) {
+    if (!deger) continue;
+    if (!rakamDenetimi(deger, kaynakMetin).gecti) continue;
+    temiz[alan] = deger;
+  }
+  return temiz;
+}
+async function kapakTablosu(env) {
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS haber_kapak_metni (slug TEXT PRIMARY KEY, metin TEXT NOT NULL, guncellendi TEXT NOT NULL)').run();
+}
+const KAPAK_METNI_KV_KEY='news:cover-text:v1';
+export async function kapakMetniKaydet(env, slug, kapak) {
+  if (!env.DB || !slug || !kapak || !Object.keys(kapak).length) return;
+  await kapakTablosu(env);
+  await env.DB.prepare('INSERT OR REPLACE INTO haber_kapak_metni (slug, metin, guncellendi) VALUES (?, ?, ?)')
+    .bind(slug, JSON.stringify(kapak), new Date().toISOString()).run();
+  if(env.KV) await env.KV.delete(KAPAK_METNI_KV_KEY).catch(()=>{});
+}
+export async function kapakMetinleriOku(env) {
+  if (!env.DB) return {};
+  if(env.KV){
+    try{
+      const cached=await env.KV.get(KAPAK_METNI_KV_KEY,'json');
+      if(cached&&typeof cached==='object'&&!Array.isArray(cached)) return cached;
+    }catch{}
+  }
+  try {
+    const r = await env.DB.prepare('SELECT slug, metin FROM haber_kapak_metni').all();
+    const out = {};
+    for (const s of r.results || []) { try { out[s.slug] = JSON.parse(s.metin); } catch { /* bozuk kayıt atlanır */ } }
+    if(env.KV) await env.KV.put(KAPAK_METNI_KV_KEY,JSON.stringify(out),{expirationTtl:3600}).catch(()=>{});
+    return out;
+  } catch { return {}; }  // tablo henüz yoksa
+}
+
+/* Gemini Developer API adapter. API anahtarı yalnızca x-goog-api-key
+   başlığında taşınır; URL'ye veya loglara yazılmaz. Sistem talimatı ayrı
+   systemInstruction alanına aktarılır; önceki model turları kullanıcı bağlamında etiketlenir. */
+export async function geminiIstek(env, model, payload, fetcher = fetch) {
+  if (!env.GEMINI_API_KEY) throw new Error('Gemini API anahtarı yapılandırılmamış');
+  const messages = Array.isArray(payload?.messages) ? payload.messages : [];
+  const systemText = messages.filter(m => m?.role === 'system')
+    .map(m => String(m.content || '')).filter(Boolean).join('\n\n');
+  // Gemini 3.8 çok turlu geçmişte önceden doldurulmuş model turlarını
+  // istemediğinden önceki taslakları etiketli kullanıcı bağlamına dönüştür.
+  const conversationText = messages.filter(m => m?.role !== 'system')
+    .map(m => (m?.role === 'assistant' ? 'ÖNCEKİ MODEL TASLAĞI:' : 'İSTEK / KAYNAK:')
+      + '\n' + String(m?.content || '')).filter(Boolean).join('\n\n');
+  const contents = conversationText ? [{ role: 'user', parts: [{ text: conversationText }] }] : [];
+  if (!contents.length) throw new Error('Gemini isteği için mesaj içeriği yok');
+  const maxOutputTokens = Math.max(1, Math.min(8192, Math.trunc(Number(payload?.max_tokens) || 4000)));
+  const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(String(model || GEMINI_MODEL)) + ':generateContent';
+  const response = await fetcher(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+    body: JSON.stringify({
+      ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
+      contents,
+      generationConfig: { maxOutputTokens, responseMimeType: 'application/json' }
+    }),
+    signal: AbortSignal.timeout(45000)
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw new Error('Gemini API isteği başarısız (HTTP ' + response.status + ')');
+  const text = (data?.candidates?.[0]?.content?.parts || []).map(p => String(p?.text || '')).filter(Boolean).join('\n').trim();
+  if (!text) throw new Error('Gemini API metin içermeyen yanıt döndürdü');
+  return { response: text, modelVersion: String(data?.modelVersion || model || GEMINI_MODEL) };
+}
+
+async function modelIstek(env, model, payload) {
+  if (String(model || '').startsWith('gemini-')) return geminiIstek(env, model, payload);
+  if (!env.AI) throw new Error('Cloudflare Workers AI bağlaması (AI) yok');
+  return env.AI.run(model, payload);
+}
+
+/* ---------- İddia doğrulaması (Gemini / Workers AI) ---------- */
+/* 6 Ekim: Fenerbahçe haberinde "Ethan Mbappe Real Madrid altyapısında
+   başladı" yazdık; kaynakta Real Madrid ağabeyin kulübü, oyuncunun
+   altyapısı PSG'ydi. Ad denetimi geçti çünkü ad kaynakta vardı: yanlış olan
+   adın kime bağlandığıydı. Deterministik denetimler ilişki hatasını
+   göremediği için taslak, ikinci bir model çağrısında kaynağa karşı tek tek
+   sınanır. Doğrulayıcı yanıt veremezse haber taslakta kalır: yanlış
+   alarm editöre iş çıkarır, yanlış kabul uydurmayı yayına çıkarır. */
+export const DOGRULAMA_YONERGESI = [
+  'Sen BTMEDYA haber merkezinin doğrulama editörüsün. KAYNAK METİN ile ondan yazılmış TASLAK verilecek.',
+  'TASLAK\'taki her olgusal iddiayı kaynağa karşı sına: kişi, kurum, kulüp, yer, tarih, rakam, unvan ve bunların birbirine bağlanışı (kim, neyi, nerede, ne zaman, hangi kuruma/kişiye ait).',
+  'Kaynakta açıkça yazmayan ya da kaynakla çelişen her ifadeyi listele. Kaynakta geçen bir adı ya da bilgiyi başka bir kişiye, kuruma veya zamana bağlamak da desteksizdir (örn. kaynakta ağabeyin kulübü olarak geçen takımı oyuncunun altyapısı gibi yazmak).',
+  'Yeniden ifade etme, sıralama, özetleme ve üslup sorun değildir; yalnız olgu hatalarını yaz. Emin değilsen listeleme.',
+  'YANIT: Yalnız tek bir JSON nesnesi: {"desteksiz":[{"ifade":"taslaktan kısa alıntı","neden":"kaynakta ne yazıyor"}]}. Sorun yoksa {"desteksiz":[]}.'
+].join('\n');
+
+export async function iddiaDenetimi(env, model, y, kaynakMetin) {
+  const taslak = [y.baslik, y.spot, ...(y.paragraflar || [])].join('\n');
+  try {
+    const r = await modelIstek(env, model, {
+      messages: [
+        { role: 'system', content: DOGRULAMA_YONERGESI },
+        { role: 'user', content: 'KAYNAK METİN:\n' + String(kaynakMetin).slice(0, 9000) + '\n\nTASLAK:\n' + taslak }
+      ],
+      max_tokens: 4000, temperature: 0
+    });
+    const j = jsonAyikla(yanitMetni(r));
+    if (!j || !Array.isArray(j.desteksiz)) return { gecti: false, desteksiz: [], hata: 'doğrulayıcı geçerli yanıt vermedi' };
+    const desteksiz = j.desteksiz
+      .map(d => ({ ifade: String((d && d.ifade) || '').trim().slice(0, 160), neden: String((d && d.neden) || '').trim().slice(0, 200) }))
+      .filter(d => d.ifade);
+    return { gecti: desteksiz.length === 0, desteksiz: desteksiz.slice(0, 8) };
+  } catch (e) {
+    return { gecti: false, desteksiz: [], hata: 'doğrulayıcı çalışmadı: ' + String(e && e.message || e).slice(0, 120) };
+  }
+}
+
+function workersAiKotaHatasi(error) {
+  return /4006|daily free allocation|neurons/i.test(String(error && error.message || error));
+}
+
+async function aiCalistir(env, model, fallbackModel, payload) {
+  try {
+    return { yanit: await modelIstek(env, model, payload), model };
+  } catch (error) {
+    // Gemini erişimi kesilirse Workers AI'ye döneriz. Workers AI günlük
+    // kotası doluysa ikinci model çağrısı yapılmaz; içerik taslakta kalır.
+    if (!fallbackModel || fallbackModel === model || workersAiKotaHatasi(error)) throw error;
+    return { yanit: await modelIstek(env, fallbackModel, payload), model: fallbackModel };
+  }
+}
+
+async function kaynakTabanliTaslak(env, { kat, o, kaynak, kayit, rapor }) {
+  const baslik = String(kaynak.baslik || o.baslik || '').trim();
+  if (!baslik || !o.link) throw new Error('Kota fallbackı için kaynak künyesi yok');
+  let slug = slugUret(baslik);
+  if (await env.DB.prepare('SELECT 1 FROM news WHERE slug=?').bind(slug).first()) slug += '-' + Date.now().toString(36).slice(-4);
+  const simdi = new Date().toISOString();
+  const spot = `Kaynak: ${String(o.kaynakAd || 'kaynak yayın').slice(0, 120)}. İçerik, editör doğrulaması ve özgün BTV yazımı bekliyor.`;
+  const govde = [
+    `Kaynak başlığı: ${baslik}`,
+    `Kaynak bağlantısı: ${o.link}`,
+    '',
+    'Editör özeti: [Kaynak incelenerek özgün biçimde yazılacak.]',
+    '5N1K kontrolü: [Kim, ne, nerede, ne zaman, nasıl ve neden bilgileri doğrulanacak.]',
+    'Sağlık doğrulaması: [İddialar uzman/kurumsal kaynakla kontrol edilmeden yayımlanmayacak.]',
+    'Editör notu: Kaynak metni otomatik olarak kopyalanmamıştır.'
+  ].join('\n\n');
+  const not = `Workers AI kotası dolduğu için yalnız kaynak künyesi ve editör alanları oluşturuldu. Kaynak metni otomatik kopyalanmadı; Sağlık ve hassas kategori içerikleri yayımlanamaz.`;
+  await env.DB.prepare(
+    'INSERT INTO news(slug,title,excerpt,body,category,author,cover_url,video_url,status,published_at,source_url,original_date,archive_note,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+  ).bind(slug, baslik, spot, govde, kat.kategori, 'BTMEDYA Kaynak Fallback', `/assets/kategori-kapak/${kat.anahtar}.webp`, '', 'draft', null, o.link, kaynak.tarih || null, not, simdi).run();
+  await saveContentTaxonomy(env, 'news', slug, normalizeContentTaxonomy({}, kat.kategori));
+  await env.DB.prepare('INSERT OR IGNORE INTO kaynak_gorulen(link,created_at) VALUES(?,?)').bind(o.link, simdi).run();
+  Object.assign(kayit, { baslik, spot, slug, durum: 'taslak', gorsel: false, not });
+  rapor.taslak++;
 }
 
 /* Yazar, üç denetimden geçirir; geçemezse sorunları modele geri verip bir
@@ -444,12 +761,13 @@ export async function yaz(env, ayar, kaynak, kategori, denemeSayisi = 3) {
     kaynak.metin.slice(0, 9000)
   ].join('\n');
   const mesajlar = [{ role: 'system', content: yonerge(kategori) }, { role: 'user', content: girdi }];
-  let enIyi = null, sonHata = null;
+  let enIyi = null, sonHata = null, aktifModel = ayar.model || MODEL;
   for (let d = 0; d < denemeSayisi; d++) {
     let y;
     try {
-      const r = await env.AI.run(ayar.model, { messages: mesajlar, max_tokens: 6000, temperature: 0.4 });
-      const j = jsonAyikla(yanitMetni(r));
+      const ai = await aiCalistir(env, aktifModel, ayar.fallbackModel || FALLBACK_MODEL, { messages: mesajlar, max_tokens: 6000, temperature: 0.4 });
+      aktifModel = ai.model;
+      const j = jsonAyikla(yanitMetni(ai.yanit));
       if (!j || !j.baslik) throw new Error('Model geçerli JSON döndürmedi');
       y = temizle(j);
     } catch (e) { sonHata = e; continue; }
@@ -465,6 +783,13 @@ export async function yaz(env, ayar, kaynak, kategori, denemeSayisi = 3) {
       ...(y.denetim.rakam.gecti ? [] : ['kaynakta bulunmayan sayılar: ' + y.denetim.rakam.eksik.join(', ')]),
       ...(y.denetim.ad.gecti ? [] : ['kaynakta bulunmayan adlar: ' + y.denetim.ad.eksik.join(', ')])
     ];
+    // Doğrulayıcı yalnız deterministik denetimden geçen taslağa çalışır:
+    // kalan taslak zaten yeniden yazılacak, ikinci çağrı boşa gitmesin.
+    if (!sorun.length) {
+      y.denetim.iddia = await iddiaDenetimi(env, aktifModel, y, kaynakMetin);
+      if (y.denetim.iddia.hata) sorun.push(y.denetim.iddia.hata);
+      for (const d of y.denetim.iddia.desteksiz) sorun.push(`kaynakla desteklenmeyen ifade: "${d.ifade}"${d.neden ? ' (' + d.neden + ')' : ''}`);
+    }
     y.sorunSayisi = sorun.length;
     if (!enIyi || y.sorunSayisi < enIyi.sorunSayisi) enIyi = y;
     if (!sorun.length) break;
@@ -493,11 +818,11 @@ export async function gorselBul(env, anahtar, slug) {
     const commons = url.match(/upload\.wikimedia\.org\/wikipedia\/commons\/(.+)$/);
     if (commons && x.width > 1600) { const ad = commons[1].split('/').pop(); url = `https://upload.wikimedia.org/wikipedia/commons/thumb/${commons[1]}/1600px-${ad}`; }
     try {
-      const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(20000) });
+      const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(12000) });
       const tip = r.headers.get('content-type') || '';
       if (!r.ok || !/image\/jpe?g/.test(tip)) continue;
-      const govde = await r.arrayBuffer();
-      if (govde.byteLength < 30000 || govde.byteLength > 9000000) continue;
+      const govde = await sinirliBaytOku(r, MAX_IMAGE_BYTES);
+      if (govde.byteLength < 30000) continue;
       const key = `otomasyon/${slug}.jpg`;
       await env.MEDIA.put(key, govde, { httpMetadata: { contentType: 'image/jpeg', cacheControl: 'public, max-age=31536000' } });
       const lisans = x.license === 'cc0' || x.license === 'pdm' ? LISANS_AD[x.license] : `${LISANS_AD[x.license]} ${x.license_version || ''}`.trim();
@@ -552,6 +877,21 @@ function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;
    secenek.kategoriler: yalnız bu anahtarlar (panelden tek kategori denemesi). */
 const KATEGORI_BASINA_ADAY = 8;
 
+/* 11 Ekim: liste .slice(0, günlük azami) ile kesiliyordu; 11 bölüm, azami 8
+   olduğu için sondaki bölümler hiç çalışmıyordu (Dünya ve Yaşam 6 Ekim'den,
+   Teknoloji 10 Ekim'de Türkiye araya girince). Balıkesir her gün ilk sırada;
+   kalan yerler her gün kayarak dağıtılır, her bölüm en geç iki günde bir
+   sıra alır. */
+export function gununKategorileri(liste, limit, gun = Math.floor(Date.now() / 86400000)) {
+  if (liste.length <= limit) return liste;
+  const sabit = liste.filter(k => k.anahtar === 'balikesir').slice(0, limit);
+  const diger = liste.filter(k => k.anahtar !== 'balikesir');
+  const kalan = limit - sabit.length;
+  if (kalan <= 0 || !diger.length) return sabit;
+  const bas = (gun * kalan) % diger.length;
+  return [...sabit, ...[...diger.slice(bas), ...diger.slice(0, bas)].slice(0, kalan)];
+}
+
 export async function sabahMasasi(env, secenek = {}) {
   const ayar = await sabahAyarlari(env);
   const kuru = secenek.kuru === true;
@@ -563,11 +903,14 @@ export async function sabahMasasi(env, secenek = {}) {
 
   try { rapor.trendler = await trendleriOku(); } catch (e) { rapor.hatalar.push('Trendler okunamadı: ' + e.message); }
   const agirlik = trendAgirliklari(rapor.trendler);
-  const kategoriler = KATEGORILER.filter(k => istenen.has(k.anahtar)).slice(0, ayar.gunlukAzami);
+  const gunlukLimit = Number.isFinite(Number(secenek.maxHaber)) && Number(secenek.maxHaber)>0
+    ? Math.min(Number(secenek.maxHaber), ayar.gunlukAzami)
+    : ayar.gunlukAzami;
+  const kategoriler = gununKategorileri(KATEGORILER.filter(k => istenen.has(k.anahtar)), gunlukLimit);
 
   // Kaynakları paralel oku; biri düşerse diğerleri devam eder.
   const idler = [...new Set(kategoriler.flatMap(k => k.kaynaklar))];
-  const okunan = await Promise.all(idler.map(id => kaynakOku(id).then(x => [id, x]).catch(e => { rapor.hatalar.push(id + ': ' + e.message); return [id, []]; })));
+  const okunan = await mapLimit(idler, 4, id => kaynakOku(id).then(x => [id, x]).catch(e => { rapor.hatalar.push(id + ': ' + e.message); return [id, []]; }));
   const havuz = Object.fromEntries(okunan);
 
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS kaynak_gorulen (link TEXT PRIMARY KEY, created_at TEXT NOT NULL)').run();
@@ -593,7 +936,8 @@ export async function sabahMasasi(env, secenek = {}) {
       .filter(o => !/\b(izle|canli yayin|video)\b/.test(duz(o.baslik)))
       .filter(o => !o.baslik || (!tekrarMi(o.baslik) && !hassasMi(o.baslik)))
       .map(o => ({ ...o, ...puanla(o, agirlik) }))
-      .sort((a, b) => b.puan - a.puan);
+      // Eşit trend puanında doğrulanabilirliği yüksek kurumsal kaynak öne alınır.
+      .sort((a, b) => b.puan - a.puan || (b.kaynakGuven || 0) - (a.kaynakGuven || 0));
     const adaylar = [];
     for (const o of sirali) {
       if (adaylar.length >= KATEGORI_BASINA_ADAY) break;
@@ -608,10 +952,10 @@ export async function sabahMasasi(env, secenek = {}) {
   const isle = env.SABAH_YAZICI && typeof env.SABAH_YAZICI.kategoriIsle === 'function'
     ? is => env.SABAH_YAZICI.kategoriIsle(is)
     : is => kategoriIsle(env, is);
-  const sonuclar = await Promise.all(isler.map(is => Promise.resolve().then(() => isle(is)).catch(e => ({
+  const sonuclar = await mapLimit(isler, 2, is => Promise.resolve().then(() => isle(is)).catch(e => ({
     secilen: [{ kategori: is.kat.kategori, anahtar: is.kat.anahtar, durum: 'hata', not: String(e && e.message || e).slice(0, 200) }],
     yayinlanan: 0, taslak: 0, hatalar: [is.kat.kategori + ': ' + String(e && e.message || e).slice(0, 200)]
-  }))));
+  })));
   for (const x of sonuclar) {
     rapor.secilen.push(...(x.secilen || []));
     rapor.yayinlanan += x.yayinlanan || 0;
@@ -673,7 +1017,16 @@ export async function kategoriIsle(env, { kat, adaylar = [], ayar, kuru = false,
     break;
   }
   if (!secildi) { sonuc.secilen.push({ kategori: kat.kategori, anahtar: kat.anahtar, durum: 'uygun-kaynak-yok' }); return sonuc; }
-  const kayit = { kategori: kat.kategori, anahtar: kat.anahtar, kaynakBaslik: secildi.kaynak.baslik || secildi.o.baslik, kaynak: secildi.o.link, puan: secildi.o.puan, trend: secildi.o.eslesen };
+  const kayit = {
+    kategori: kat.kategori,
+    anahtar: kat.anahtar,
+    kaynakBaslik: secildi.kaynak.baslik || secildi.o.baslik,
+    kaynak: secildi.o.link,
+    kaynakId: secildi.o.kaynakId,
+    kaynakGuven: secildi.o.kaynakGuven || 0,
+    puan: secildi.o.puan,
+    trend: secildi.o.eslesen
+  };
   sonuc.secilen.push(kayit);
   if (kuru) { kayit.durum = 'kuru-calisma'; return sonuc; }
   await kategoriYaz(env, ayar, { kat, o: secildi.o, kaynak: secildi.kaynak, kayit, son }, deneme, sonuc);
@@ -682,19 +1035,26 @@ export async function kategoriIsle(env, { kat, adaylar = [], ayar, kuru = false,
 
 async function kategoriYaz(env, ayar, { kat, o, kaynak, kayit, son = [] }, deneme, rapor) {
   try {
-    if (!env.AI) throw new Error('Workers AI bağlaması (AI) yok');
+    if (!env.GEMINI_API_KEY && !env.AI) throw new Error('Gemini API anahtarı ve Workers AI yedeği yapılandırılmamış');
     const y = await yaz(env, ayar, kaynak, kat.kategori);
     const { rakam: rd, ad, kalite } = y.denetim;
+    const iddia = y.denetim.iddia || { gecti: false, desteksiz: [], hata: 'iddia doğrulaması çalışmadı (önceki denetimler geçmedi)' };
     // Kaynak başlığı farklı olsa da yazılan başlık son günlerdeki bir
     // haberle aynı konuyu anlatıyorsa yayına çıkmaz; editör karar verir.
     const tekrarKonu = benzerBaslik(y.baslik, son);
-    const denetimTamam = rd.gecti && ad.gecti && kalite.gecti && !tekrarKonu;
-    const yayinla = ayar.otomatikYayin && denetimTamam;
+    const denetimTamam = rd.gecti && ad.gecti && kalite.gecti && iddia.gecti && !tekrarKonu;
+    // Gündem, Sağlık, Ulaşım ve Asayiş içerikleri editör onayı olmadan
+    // otomatik yayımlanamaz; özellikle sağlık iddiaları kaynak denetimi
+    // tamamlanmış olsa bile insan incelemesi gerektirir.
+    const onayGerekli = ['Gündem', 'Sağlık', 'Ulaşım', 'Asayiş'].includes(kat.kategori);
+    const yayinla = ayar.otomatikYayin && denetimTamam && !onayGerekli;
     const nedenler = [
       !rd.gecti ? 'rakam: ' + rd.eksik.slice(0, 3).join(', ') : '',
       !ad.gecti ? 'özel ad: ' + ad.eksik.slice(0, 3).join(', ') : '',
       !kalite.gecti ? 'kalite: ' + kalite.sorun.slice(0, 2).join('; ') : '',
-      tekrarKonu ? 'tekrar: son 4 günde benzer başlıklı haber var' : ''
+      !iddia.gecti && rd.gecti && ad.gecti && kalite.gecti ? 'iddia: ' + (iddia.hata || iddia.desteksiz.slice(0, 2).map(d => d.ifade).join('; ')) : '',
+    tekrarKonu ? 'tekrar: son 4 günde benzer başlıklı haber var' : '',
+    onayGerekli ? 'editör onayı gerekli' : ''
     ].filter(Boolean);
     Object.assign(kayit, {
       baslik: y.baslik, spot: y.spot, vurgu: y.vurgu, deneme: y.deneme,
@@ -702,18 +1062,27 @@ async function kategoriYaz(env, ayar, { kat, o, kaynak, kayit, son = [] }, denem
       not: nedenler.join(' · ')
     });
     if (deneme) {
-      Object.assign(kayit, { durum: denetimTamam ? 'deneme-gecti' : 'deneme-kaldi', paragraflar: y.paragraflar, gorselAnahtar: y.gorselAnahtar });
+      Object.assign(kayit, { durum: denetimTamam ? 'deneme-gecti' : 'deneme-kaldi', paragraflar: y.paragraflar, gorselAnahtar: y.gorselAnahtar, kapak: y.kapak });
       return;
     }
     let slug = slugUret(y.baslik);
     if (await env.DB.prepare('SELECT 1 FROM news WHERE slug=?').bind(slug).first()) slug += '-' + Date.now().toString(36).slice(-4);
-    const gorsel = await gorselBul(env, y.gorselAnahtar, slug).catch(() => null);
+    /* 3 Ekim 2026 kapak denetimi: Openverse anahtar kelime aramasının ilk
+       karesi konuyla ilgisiz çıkıyordu (futbol haberine Amerikan futbolu,
+       benzin ÖTV'sine Kore'de gaz sayacı, doğum yardımına tanınabilir kişili
+       bir dolandırıcılık şeması, sağlık haberine çocukların klinik fotoğrafı).
+       Alakası doğrulanmamış fotoğraf kapak olmaz: varsayılan kapak kategori
+       grafiğidir, habere özel manşet kapağını günlük editör/süpervizör turu
+       tools/haber-kapagi.py ile üretir. Fotoğraf araması yalnız
+       SABAH_FOTOGRAF=acik ile, bilerek açılır. */
+    const gorsel = env.SABAH_FOTOGRAF === 'acik' ? await gorselBul(env, y.gorselAnahtar, slug).catch(() => null) : null;
     const not = [
-      `Bu haber, ${o.kaynakAd} kaynağındaki bilgilerden BTMEDYA Sabah Masası tarafından yapay zekâ desteğiyle derlenmiştir${yayinla ? ' ve otomatik denetimlerden (rakam, özel ad ve dil kalitesi) geçerek yayımlanmıştır; editör denetiminden geçmemiştir' : ''}.`,
+      `Bu haber, ${o.kaynakAd} kaynağındaki bilgilerden BTMEDYA Sabah Masası tarafından yapay zekâ desteğiyle derlenmiştir${yayinla ? ' ve otomatik denetimlerden (rakam, özel ad, kaynakla iddia doğrulaması ve dil kalitesi) geçerek yayımlanmıştır; editör denetiminden geçmemiştir' : ''}.`,
       gorsel ? `Kapaktaki görsel ${gorsel.kunye} lisanslıdır ve olayın kendisini göstermez.` : 'Kapak, BTMEDYA kategori grafiğidir; fotoğraf değildir.',
       !rd.gecti ? `Rakam denetimi: kaynakta bulunmayan ${rd.eksik.join(', ')}.` : '',
       !ad.gecti ? `Özel ad denetimi: kaynakta bulunmayan ${ad.eksik.join(', ')}.` : '',
       !kalite.gecti ? `Kalite denetimi: ${kalite.sorun.join('; ')}.` : '',
+      !iddia.gecti && rd.gecti && ad.gecti && kalite.gecti ? `İddia doğrulaması: ${iddia.hata || iddia.desteksiz.map(d => '"' + d.ifade + '"' + (d.neden ? ' (' + d.neden + ')' : '')).join('; ')}.` : '',
       tekrarKonu ? 'Tekrar denetimi: son 4 günde benzer başlıklı bir haber yayınlanmış; yayın kararı editörün.' : ''
     ].filter(Boolean).join(' ');
     const govde = [...y.paragraflar, gorsel ? `Görsel: ${gorsel.kunye}.` : ''].filter(Boolean).join('\n\n');
@@ -721,11 +1090,32 @@ async function kategoriYaz(env, ayar, { kat, o, kaynak, kayit, son = [] }, denem
     await env.DB.prepare(
       'INSERT INTO news(slug,title,excerpt,body,category,author,cover_url,video_url,status,published_at,source_url,original_date,archive_note,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
     ).bind(slug, y.baslik, y.spot, govde, kat.kategori, 'BTMEDYA Sabah Masası', gorsel ? gorsel.url : `/assets/kategori-kapak/${kat.anahtar}.webp`, '', yayinla ? 'published' : 'draft', yayinla ? simdi : null, o.link, kaynak.tarih || null, not, simdi).run();
+    await saveContentTaxonomy(env,'news',slug,normalizeContentTaxonomy({},kat.kategori));
+    // Kapak metni haberi bekletmez: kayıt hatası yayını durdurmaz.
+    await kapakMetniKaydet(env, slug, kapakMetniSuz(y.kapak, [kaynak.baslik, kaynak.spot, kaynak.metin].join('\n'))).catch(() => {});
     await env.DB.prepare('INSERT OR IGNORE INTO kaynak_gorulen(link,created_at) VALUES(?,?)').bind(o.link, simdi).run();
     Object.assign(kayit, { slug, durum: yayinla ? 'yayinlandi' : 'taslak', gorsel: Boolean(gorsel) });
     if (yayinla) rapor.yayinlanan++; else rapor.taslak++;
   } catch (e) {
-    kayit.durum = 'hata'; kayit.not = String(e.message || e).slice(0, 200);
-    rapor.hatalar.push(kat.kategori + ': ' + kayit.not);
+    const msg = String(e && e.message || e).slice(0, 200);
+    const kotaDoldu = /4006|daily free allocation|neurons/i.test(msg);
+    kayit.durum = kotaDoldu ? 'ai-kota-bekleniyor' : 'hata';
+    kayit.not = kotaDoldu
+      ? 'Workers AI günlük nöron kotası dolu; içerik oluşturulmadı ve kota yenilendiğinde yeniden denenecek.'
+      : msg;
+    if (kotaDoldu) {
+      // Ücretsiz çözüm: AI olmadan kaynak metnini değiştirmeyen editör
+      // taslağı oluştur. Bu akış hiçbir sağlık/hassas içeriği yayımlamaz.
+      try {
+        await kaynakTabanliTaslak(env, { kat, o, kaynak, kayit, rapor });
+        return;
+      } catch (fallbackError) {
+        kayit.not += ' Kaynak fallbackı başarısız: ' + String(fallbackError && fallbackError.message || fallbackError).slice(0, 120);
+      }
+      rapor.uyarilar = rapor.uyarilar || [];
+      rapor.uyarilar.push(kat.kategori + ': Workers AI kota sınırı nedeniyle yeniden denenecek');
+    } else {
+      rapor.hatalar.push(kat.kategori + ': ' + kayit.not);
+    }
   }
 }

@@ -25,13 +25,14 @@ Kullanim:
   python3 tools/haber-kapagi.py            plandaki tum kapaklari uretir
   python3 tools/haber-kapagi.py <slug>...  yalnizca verilenleri uretir
 """
-import json, math, os, sys
+import json, math, os, re, sys
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
 
 W, H = 1200, 675
 KEN = 56
 INK = (255, 255, 255)
 KIRMIZI = (255, 64, 56)        # editoryal aksan; src/news-page.js ile ayni
+SARI = (255, 212, 0)             # sosyal kapaklarda tek kelimelik odak rengi
 GRI = (176, 187, 200)
 
 BANT = 58                      # alttaki kirmizi kunye bandinin yuksekligi
@@ -157,6 +158,50 @@ def olcu_aralikli(d, metin, font, ara):
     return sum(d.textlength(c, font=font) + ara for c in metin) - ara
 
 
+def kapak_norm(s):
+    # "İ".lower() Python'da "i" + birlesik nokta (U+0307) verir; buyuk harfe
+    # cevrilmis manset satiri ("BALIKESİR") vurgu kelimesiyle eslesmiyordu.
+    return str(s or "").replace("İ", "i").replace("\u0307", "").lower().replace("ı","i").replace("ğ","g").replace("ü","u").replace("ş","s").replace("ö","o").replace("ç","c")
+
+
+def ana_vurgu(metin):
+    """Başlıktan tek güçlü kelime seçer; anlam eklemez, yalnız görsel hiyerarşi kurar."""
+    dur = {"bir","bu","şu","olan","olarak","için","icin","ile","daha","çok","cok","ve","veya","de","da","den","dan","mi","mı","mu","mü","gibi","son","bugün","bugun"}
+    aday=[]
+    for w in re.findall(r"[0-9A-Za-zÇĞİÖŞÜçğıöşü]+", str(metin or "")):
+        n=kapak_norm(w)
+        if len(n)<4 or n in dur: continue
+        puan=len(n)
+        if re.search(r"\d", n): puan+=14
+        if re.search(r"(iddia|şok|sok|yangin|yangın|uyuşturucu|uyusturucu|zam|fiyat|rekor|satış|satis|kaza|kriz|baskin|baskın)", n): puan+=12
+        aday.append((puan,w))
+    aday.sort(key=lambda x:(x[0],len(x[1])), reverse=True)
+    return kapak_norm(aday[0][1]) if aday else ""
+
+
+def satir_vurgulu(d, xy, metin, font, vurgu):
+    """Başlıkta seçilen tek kelimeyi sarı zeminle öne çıkarır; metin aynıdır."""
+    x,y=xy
+    parcalar=re.split(r"(\s+)", str(metin or ""))
+    for parca in parcalar:
+        if parca.isspace():
+            x += d.textlength(parca, font=font)
+            continue
+        if kapak_norm(re.sub(r"^[^0-9A-Za-zÇĞİÖŞÜçğıöşü]+|[^0-9A-Za-zÇĞİÖŞÜçğıöşü]+$", "", parca)) == vurgu:
+            tw=d.textlength(parca, font=font)
+            pad=max(4,int(font.size*.08))
+            # Kutu harflerin gercek sinirindan olculur: sabit .88 oran "g, ş, j"
+            # kuyruklarini kutunun disinda birakiyor, siyah yazi koyu zeminde
+            # kayboluyordu ("Memleketinde", "Stratejileri" kesik gorunuyordu).
+            bx0, by0, bx1, by1 = d.textbbox((x, y), parca, font=font)
+            d.rounded_rectangle([bx0-pad, by0-pad//2, bx1+pad, by1+pad//2],radius=max(2,int(font.size*.04)),fill=SARI)
+            d.text((x,y),parca,font=font,fill=(8,10,12))
+            x += tw
+        else:
+            d.text((x,y),parca,font=font,fill=INK)
+            x += d.textlength(parca, font=font)
+
+
 def kapak(baslik, kategori, altbilgi, cikti, foto=None, video=False, ust=0.30,
           kunye="BTMEDYA", gercek=False, imza="HABER: BUSE TUNCAY"):
     """imza: alt banttaki sol yazi. Haber kapaklarinda muhabirin adi dogru
@@ -197,8 +242,9 @@ def kapak(baslik, kategori, altbilgi, cikti, foto=None, video=False, ust=0.30,
 
     sat_y = int(punto * 1.04)
     y = H - BANT - 62 - len(satirlar) * sat_y
+    vurgu = ana_vurgu(baslik)
     for s in satirlar:
-        d.text((KEN, y), s, font=bf, fill=INK)
+        satir_vurgulu(d, (KEN, y), s, bf, vurgu)
         y += sat_y
 
     # Kaynak/tarih satiri. AGENTS.md geregi her kare AI URETIMI yada GERCEK
@@ -267,6 +313,10 @@ KATEGORI_RENK = [
     ("saglik", (255, 122, 107)),
     ("ulasim", (80, 214, 200)),     # camgobegi-yesil: ulasim / egitim
     ("yerel", (100, 228, 255)),     # camgobegi: yerel
+    ("egitim", (80, 214, 200)),     # camgobegi-yesil: egitim (ulasim ile ayni aile)
+    ("teknoloji", (92, 168, 255)),  # mavi: teknoloji / savunma / TEKNOFEST
+    ("dunya", (64, 132, 220)),      # lacivert-mavi: dunya
+    ("yasam", (246, 150, 70)),      # turuncu: yasam / cevre / tuketici
 ]
 
 
@@ -376,30 +426,33 @@ def bilgi_karti(h, cikti):
 
 
 def bilgi_karti_foto(h, cikti):
-    """Metinsiz kart gorselinin bilgi karti karsiligi: baslik yok (kartin
-    kendi basligi HTML'de), yalniz yer + vurgu. Kare kaynak mobil kutuda
-    ve masaustu genis kartta kirpildigi icin her sey ortada toplanir."""
-    renk = kategori_rengi(h["kategori"])
+    """Metinsiz kart gorselinin bilgi karti karsiligi, manset dilinde: baslik
+    yok (kartin kendi basligi HTML'de), ortada dev sari rakam. Kare kaynak
+    liste kucuk resminde ve genis kartta kirpildigi icin her sey ortada;
+    eski surumde kirpilan yazi parcalari ("MERKE GERCE") gorunuyordu."""
+    global W, H
     vurgu = h.get("vurgu") or {}
-    im = bilgi_zemini(FOTO, FOTO, renk, FOTO // 2, FOTO // 2)
+    eski = (W, H)
+    W, H = FOTO, FOTO
+    try:
+        im = manset_zemini()
+    finally:
+        W, H = eski
     d = ImageDraw.Draw(im)
-    gen = 780
-    deger = vurgu.get("deger") or h["kategori"]
-    vf = sigdir(d, deger, f_sg, gen, 250, 70)
-    yer = buyuk(vurgu.get("yer") or "")
-    etiket = sar(d, vurgu.get("etiket", ""), f_mr(44), gen)[:2]
-    toplam = vf.size + 30 + len(etiket) * 58 + (70 if yer else 0)
-    y = (FOTO - toplam) // 2
-    if yer:
-        yf = f_mr(32)
-        yw = olcu_aralikli(d, yer, yf, 4)
-        aralikli(d, ((FOTO - yw) // 2, y), yer, yf, GRI, 4)
-        y += 70
-    d.text(((FOTO - d.textlength(deger, font=vf)) // 2, y - vf.size * 0.12), deger, font=vf, fill=renk)
-    y += vf.size + 30
-    for s in etiket:
-        d.text(((FOTO - d.textlength(s, font=f_mr(44))) // 2, y), s, font=f_mr(44), fill=INK)
-        y += 58
+    gen = FOTO - 200
+    deger = buyuk(vurgu.get("deger") or h["kategori"].split("·")[0].strip())
+    vf = f_baslik(330)
+    while vf.size > 90 and d.textlength(deger, font=vf) > gen:
+        vf = f_baslik(vf.size - 10)
+    etiket = buyuk(vurgu.get("etiket", "").split("·")[0].strip())
+    ef = sigdir(d, etiket, f_baslik, gen, 64, 34) if etiket else None
+    db = d.textbbox((0, 0), deger, font=vf)
+    eh = (d.textbbox((0, 0), etiket, font=ef)[3] + 34) if etiket else 0
+    y = (FOTO - (db[3] - db[1]) - eh) // 2
+    golgeli_yazi(im, ((FOTO - (db[2] - db[0])) // 2 - db[0], y - db[1]), deger, vf, SARI_M, 6)
+    if etiket:
+        tb = d.textbbox((0, 0), etiket, font=ef)
+        golgeli_yazi(im, ((FOTO - (tb[2] - tb[0])) // 2 - tb[0], y + (db[3] - db[1]) + 34 - tb[1]), etiket, ef, INK, 3)
     os.makedirs(os.path.dirname(cikti), exist_ok=True)
     im.save(cikti, "WEBP", quality=84, method=6)
     return os.path.getsize(cikti)
@@ -420,7 +473,9 @@ def bilgi_karti_foto(h, cikti):
 # Duzen: tam kadraj fotograf, altta koyu gecis, kategori seridi ve iri
 # baslik sol altta, haberin rakami sag ustte kategori renginde kutuda,
 # en altta kirmizi kunye bandi.
-LISANS_ADI = {"by": "CC BY", "by-sa": "CC BY-SA", "cc0": "CC0", "pdm": "Kamu malı"}
+LISANS_ADI = {"by": "CC BY", "by-sa": "CC BY-SA", "cc0": "CC0", "pdm": "Kamu malı",
+              # Commons {{Attribution}}: yalniz atif sarti olan ozgur lisans.
+              "atif": "Serbest lisans (atıf)"}
 
 
 def lisans_metni(t):
@@ -552,16 +607,20 @@ def kanal_karti_foto(h, foto_yolu, cikti):
     d = ImageDraw.Draw(im)
     vurgu = h.get("vurgu") or {}
     if vurgu.get("deger"):
-        vf = sigdir(d, vurgu["deger"], f_sg, 520, 96, 44)
+        # Rakam Haber sesiyle (Big Shoulders 900) yazilir. Kutu, yazi tipi
+        # boyutundan degil glifin gercek sinirindan olculur; bu fontta harf
+        # govdesi asagi oturdugu icin boyuta gore kutu ustte bos kaliyordu.
+        vf = sigdir(d, vurgu["deger"], f_baslik, 520, 124, 52)
         ef = f_mr(30)
         etiket = sar(d, vurgu.get("etiket", ""), ef, 560)[:2]
-        gen = max(d.textlength(vurgu["deger"], font=vf), *(d.textlength(s, font=ef) for s in etiket or [""])) + 48
-        yuk = int(vf.size * 1.08) + 28 + len(etiket) * 38
+        db = d.textbbox((0, 0), vurgu["deger"], font=vf)
+        gen = max(db[2], *(d.textlength(s, font=ef) for s in etiket or [""])) + 48
+        yuk = 22 + (db[3] - db[1]) + (14 + len(etiket) * 38 if etiket else 0) + 18
         y = 740 - yuk
         d.rectangle([60, y, 60 + gen, y + yuk], fill=renk)
-        d.text((84, y + 12), vurgu["deger"], font=vf, fill=yazi_rengi(renk))
+        d.text((84, y + 22 - db[1]), vurgu["deger"], font=vf, fill=yazi_rengi(renk))
         for j, s in enumerate(etiket):
-            d.text((84, y + 18 + int(vf.size * 1.08) + j * 38), s, font=ef, fill=yazi_rengi(renk))
+            d.text((84, y + 22 + (db[3] - db[1]) + 10 + j * 38), s, font=ef, fill=yazi_rengi(renk))
         kunye_y = max(752, y + yuk + 12)
     else:
         kunye_y = 752
@@ -571,6 +630,404 @@ def kanal_karti_foto(h, foto_yolu, cikti):
     os.makedirs(os.path.dirname(cikti), exist_ok=True)
     im.save(cikti, "WEBP", quality=84, method=6)
     return os.path.getsize(cikti)
+
+
+# ---------------------------------------------------------------------------
+# MANSET KAPAGI (3 Ekim 2026, kullanici ornekleri: ulusal/yerel haber kanali
+# paylasim kartlari). Gorsel dil: dar ve kalin buyuk harf baslik, beyaz +
+# sari, kirmizi egik serit, sag ustte logo plakasi, mavi noktali zemin.
+#
+# Orneklerden ALINMAYANLAR, cunku AGENTS.md ve kullanicinin gazetecilik
+# kurallariyla celisir:
+#   - "RESMEN ACIKLANDI" gibi neyin aciklandigini soylemeyen tik tuzagi:
+#     kapakta her zaman haberin kendi basligi yazar.
+#   - "SOKU" gibi iddiayi kesinlesmis gosteren sifatlar: kod basliga kelime
+#     eklemez.
+#   - Habere konu olmayan bir kisinin fotografini sucla iliskili bir basligin
+#     yanina koymak (hakaret riski): kisi fotografi yalniz plandaki kendi
+#     haberinde ve lisansli/kendi karemizse girer.
+#   - "SON DAKIKA" yalniz planda son_dakika: true ise basilir.
+# ---------------------------------------------------------------------------
+# Haber sesi (Gorsel Kimlik 2.0): Big Shoulders Display 900. Anton'la ayni
+# satir genisligini verir ama harf govdesi daha kisa ve yukari oturur;
+# baslik satirinin dikey kaydirmasi bu yuzden BASLIK_KAYMA ile ayarlanir.
+BASLIK_FONT = os.path.join(FONT_DIR, "big-shoulders-900.ttf")
+BASLIK_KAYMA = 0.07
+SARI_M = (255, 212, 0)
+KIRMIZI_M = (227, 20, 27)
+LACIVERT = ((5, 16, 44), (10, 46, 112))
+
+
+def f_baslik(b): return ImageFont.truetype(BASLIK_FONT, b)
+
+
+def manset_zemini():
+    """Mavi degrade + nokta izgarasi + soldan altin isik: ornek 1'deki
+    haber stüdyosu zemini. Harita kullanilmaz; sinir verisi depoda yok ve
+    yanlis cizilmis bir Turkiye haritasi kabul edilemez."""
+    im = Image.new("RGB", (W, H))
+    d = ImageDraw.Draw(im)
+    (r0, g0, b0), (r1, g1, b1) = LACIVERT
+    for y in range(H):
+        t = y / H
+        d.line([(0, y), (W, y)], fill=(int(r0 + (r1 - r0) * t), int(g0 + (g1 - g0) * t), int(b0 + (b1 - b0) * t)))
+    isik = Image.new("RGB", (W, H), (0, 0, 0))
+    di = ImageDraw.Draw(isik)
+    di.ellipse([-260, 120, 300, 640], fill=(150, 104, 10))
+    di.ellipse([W - 220, -120, W + 260, 360], fill=(20, 70, 190))
+    isik = isik.filter(ImageFilter.GaussianBlur(120))
+    im = Image.composite(isik, im, isik.convert("L").point(lambda v: min(255, v * 2)))
+    d = ImageDraw.Draw(im)
+    for y in range(18, H, 14):
+        for x in range(18, W, 14):
+            v = 46 + int(26 * ((x * 7 + y * 3) % 5 == 0))
+            d.ellipse([x - 2, y - 2, x + 2, y + 2], fill=(v, v + 22, v + 70))
+    return im
+
+
+def egik_serit(im, x, y, metin, font, zemin, yazi=INK, egim=16, pad=(22, 10)):
+    d = ImageDraw.Draw(im)
+    tw = d.textlength(metin, font=font)
+    b = d.textbbox((0, 0), metin, font=font)
+    h = (b[3] - b[1]) + 2 * pad[1]
+    gen = tw + 2 * pad[0]
+    d.polygon([(x + egim, y), (x + gen + egim, y), (x + gen, y + h), (x, y + h)], fill=zemin)
+    d.text((x + pad[0] + egim // 2, y + pad[1] - b[1]), metin, font=font, fill=yazi)
+    return x + gen + egim, y + h
+
+
+def logo_plakasi(im):
+    # 10 Ekim (logo v5, kullanıcı isteği "logo arka planını temizle"): beyaz
+    # plaka kaldırıldı. Şeffaf altın kilit (amblem + MEDYA, tools/logo/
+    # logo-v5-uret.py) yalnız hafif siyah gölgeyle fotoğrafın üstüne biner;
+    # gölge, açık renkli karelerde de okunurluğu korur (blok değil).
+    logo = Image.open(os.path.join(KOK, "public", "assets", "logo", "btmedya-logo-v6.png")).convert("RGBA")
+    lh = round(W * 0.038)
+    logo = logo.resize((int(logo.width * lh / logo.height), lh), Image.LANCZOS)
+    x, y = W - 34 - logo.width, 34
+    golge = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    siluet = Image.new("RGBA", logo.size, (0, 0, 0, 255))
+    golge.paste(siluet, (x + 2, y + 4), logo)
+    golge = golge.filter(ImageFilter.GaussianBlur(7))
+    for _ in range(2):
+        im.paste(golge, (0, 0), golge)
+    im.paste(logo, (x, y), logo)
+
+
+def golgeli_yazi(im, xy, metin, font, dolgu=INK, kontur=4):
+    golge = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    ImageDraw.Draw(golge).text((xy[0] + 3, xy[1] + 8), metin, font=font, fill=(0, 0, 0, 200),
+                               stroke_width=kontur + 2, stroke_fill=(0, 0, 0, 200))
+    golge = golge.filter(ImageFilter.GaussianBlur(7))
+    im.paste(golge, (0, 0), golge)
+    ImageDraw.Draw(im).text(xy, metin, font=font, fill=dolgu, stroke_width=kontur, stroke_fill=(0, 0, 0))
+
+
+KOYU_YAZI = (12, 12, 12)
+LIME = (217, 255, 63)
+
+
+def kapak_metni(h):
+    """Kapağın dört katmanı (10 Ekim, kapak v3; kullanıcının gönderdiği
+    örneğin iskeleti, BTMEDYA dili):
+      ust   : sarı bant — bağlam/merak satırı (cevabı haberde olan)
+      kanca : kırmızı kutu — haberdeki doğrulanmış rakam/olgu
+      ana   : büyük beyaz — haberin öznesi
+      vurgu : büyük sarı — ne oldu
+    Metin plandaki kapak_metni'nden gelir (editör ya da Sabah Masası yazar).
+    Yoksa başlıktan türetilir: kod başlığa kelime EKLEMEZ, yalnız böler; kanca
+    yalnız plandaki vurgu rakamıdır (kapak-otomasyonu.py onu metinden alır)."""
+    km = {k: str(v).strip() for k, v in (h.get("kapak_metni") or {}).items() if str(v or "").strip()}
+    v = h.get("vurgu") or {}
+    deger, etiket = str(v.get("deger") or "").strip(), str(v.get("etiket") or "").strip()
+    if "kanca" not in km and deger:
+        kanca = deger
+        if re.fullmatch(r"[\d.,+%\s]+", deger) and etiket:
+            kanca += " " + etiket.split()[0]
+        km["kanca"] = kanca
+    baslik = re.sub(r"[!?.\s]+$", "", str(h.get("baslik") or ""))
+    if "ana" not in km:
+        if ":" in baslik:
+            a, b = baslik.split(":", 1)
+            km["ana"] = a.strip()
+            km.setdefault("vurgu", b.strip())
+        else:
+            k = baslik.split()
+            if len(k) >= 5:
+                km["ana"], _ = " ".join(k[:-2]), km.setdefault("vurgu", " ".join(k[-2:]))
+            else:
+                km["ana"] = baslik
+    return km
+
+
+def bant(im, x, y, metin, font, zemin, yazi, pad):
+    """Düz renk bant + metin; (genişlik, yükseklik) döner."""
+    d = ImageDraw.Draw(im)
+    b = d.textbbox((0, 0), metin, font=font)
+    w, hgt = (b[2] - b[0]) + 2 * pad[0], (b[3] - b[1]) + 2 * pad[1]
+    golge = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    ImageDraw.Draw(golge).rectangle([x + 4, y + 8, x + w + 4, y + hgt + 8], fill=(0, 0, 0, 150))
+    golge = golge.filter(ImageFilter.GaussianBlur(8))
+    im.paste(golge, (0, 0), golge)
+    d.rectangle([x, y, x + w, y + hgt], fill=zemin)
+    d.text((x + pad[0] - b[0], y + pad[1] - b[1]), metin, font=font, fill=yazi)
+    return w, hgt
+
+
+def bant_olcu(d, metin, font, pad):
+    b = d.textbbox((0, 0), metin, font=font)
+    return (b[2] - b[0]) + 2 * pad[0], (b[3] - b[1]) + 2 * pad[1]
+
+
+def halka_foto(im, yol, odak, merkez, r):
+    """İkinci görsel (kişi/kurum) kırmızı halkalı daire içinde."""
+    kare = kapla(Image.open(yol).convert("RGB"), 2 * r, 2 * r, odak)
+    maske = Image.new("L", (2 * r, 2 * r), 0)
+    ImageDraw.Draw(maske).ellipse([0, 0, 2 * r - 1, 2 * r - 1], fill=255)
+    cx, cy = merkez
+    golge = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    ImageDraw.Draw(golge).ellipse([cx - r - 6, cy - r + 4, cx + r + 6, cy + r + 16], fill=(0, 0, 0, 170))
+    golge = golge.filter(ImageFilter.GaussianBlur(10))
+    im.paste(golge, (0, 0), golge)
+    im.paste(kare, (cx - r, cy - r), maske)
+    halka = max(5, r // 22)
+    ImageDraw.Draw(im).ellipse([cx - r - halka, cy - r - halka, cx + r + halka, cy + r + halka],
+                               outline=KIRMIZI_M, width=halka)
+
+
+def manset_karti(h, cikti, temsili_yolu=None, portre=None, bicim="WEBP"):
+    """Kapak v3 (10 Ekim, kullanıcı isteği: örnekteki gibi "farklı, daha özgün
+    ama yapı bakımından benzer, dikkat çekici ve merak uyandırıcı"; önceki
+    istek: "blok çekme, hafif siyah gölgelendirme, ulusal kanalları örnek al").
+
+      - Fotoğraf TAM KADRAJ; alta yalnız yumuşak siyah geçiş iner.
+      - Metin katmanları alttan üste: künye, SARI vurgu satırı, BEYAZ ana
+        satır, KIRMIZI kanca kutusu, SARI üst bant (kapak_metni).
+      - temsili.dosya2 varsa ikinci görsel sağda kırmızı halkalı daire.
+      - temsili.kisiler [{ad, x, y}] yalnız karede o kişi olduğu doğrulanmışsa
+        planlanır; ad etiketi oranlı konuma basılır.
+      - Kategori sol üstte kırmızı eğik şerit, altın logo sağ üstte (plakasız).
+    Örnekten ALINMAYAN: ima/suçlama dili ("…diye aforoz ediyordunuz!"),
+    haberle ilgisi doğrulanmamış kişiye ad etiketi."""
+    dikey = H > W
+
+    im = Image.new("RGB", (W, H), (9, 14, 24))
+
+    # --- Fotoğraf alanı: tam kadraj, kapanmaz ---
+    fotolar = []
+    odak_v = (h.get("temsili") or {}).get("odak", 0.3)
+    if temsili_yolu and os.path.exists(temsili_yolu):
+        fotolar.append((temsili_yolu, odak_v))
+    if portre and os.path.exists(portre[0]):
+        fotolar.append((portre[0], portre[1]))
+    halka = None
+    foto2 = (h.get("temsili") or {}).get("dosya2")
+    if foto2 and os.path.exists(os.path.join(KOK, foto2)):
+        halka = (os.path.join(KOK, foto2), (h.get("temsili") or {}).get("odak2", 0.3))
+
+    foto_var = True
+    if fotolar:
+        yol, ust = fotolar[0]
+        kare = kapla(Image.open(yol).convert("RGB"), W, H, ust)
+        im.paste(ImageEnhance.Contrast(kare).enhance(1.05), (0, 0))
+    else:
+        foto_var = False
+        im.paste(editoryal_zemin(), (0, 0))
+        # Fotoğraf yoksa (grafik haber) üst alan boş kalmasın: haberin
+        # rakamı dev ve sarı, üst-ortada (alttaki başlığa girmesin).
+        dv = buyuk((h.get("vurgu") or {}).get("deger") or "")
+        if dv:
+            dd = ImageDraw.Draw(im)
+            df = f_baslik(int(H * 0.37))
+            while df.size > 40 and dd.textlength(dv, font=df) > W - 2 * KEN:
+                df = f_baslik(df.size - 6)
+            db = dd.textbbox((0, 0), dv, font=df)
+            golgeli_yazi(im, ((W - (db[2] - db[0])) // 2 - db[0], int(H * 0.24) - db[1]), dv, df, SARI_M, 4)
+
+    # --- Hafif siyah alt gölge (blok değil): katmanların altını okunur kılar ---
+    im = alt_gecis(im, 0.52 if dikey else 0.50, 228 if foto_var else 160)
+    d = ImageDraw.Draw(im)
+
+    # İkinci görsel (kişi/kurum): sağda kırmızı halkalı daire, metne girmez.
+    halka_cap = 0
+    if halka:
+        r = int(H * (0.17 if dikey else 0.215))
+        halka_cap = 2 * r + 40
+        halka_foto(im, halka[0], halka[1], (W - KEN - r, int(H * (0.40 if dikey else 0.47))), r)
+    # Kişi adı etiketleri: yalnız planda doğrulanmış kişiler (oranlı konum).
+    for k in (h.get("temsili") or {}).get("kisiler") or []:
+        kf_ = f_baslik(int(H * (0.040 if dikey else 0.058)))
+        sat = str(k.get("ad") or "").split()
+        if not sat:
+            continue
+        ky = int(H * float(k.get("y", 0.6)))
+        for s in (" ".join(sat[:-1]), sat[-1]) if len(sat) > 1 else (sat[0],):
+            golgeli_yazi(im, (int(W * float(k.get("x", 0.1))), ky), s, kf_, LIME, 3)
+            ky += int(kf_.size * 0.95)
+
+    # Kategori etiketi: sol üstte kırmızı eğik şerit.
+    vurgu = h.get("vurgu") or {}
+    yer = (vurgu.get("yer") or "").strip()
+    serit = "SON DAKİKA" if h.get("son_dakika") else buyuk(h["kategori"].split("·")[0].strip())
+    if yer and buyuk(yer) not in serit:
+        serit += "  ·  " + buyuk(yer)
+    sx, _ = egik_serit(im, KEN - 18, 28, serit, f_baslik(int(H * 0.05)), KIRMIZI_M)
+    if h.get("video"):
+        egik_serit(im, sx + 8, 28, "▶ VİDEO", f_baslik(int(H * 0.05)), (255, 255, 255), (12, 12, 12))
+    logo_plakasi(im)
+
+    ic_x = KEN
+    ic_gen = W - 2 * KEN
+
+    # --- Künye: en altta, küçük, gölge üstünde ---
+    if temsili_yolu:
+        kaynak = kunye_satiri(h["temsili"])
+    elif portre:
+        kaynak = "GERÇEK ÇEKİM · BTMEDYA"
+    else:
+        kaynak = "BTMEDYA GRAFİK"
+    sol = f"{h.get('altbilgi', '')} · {kaynak}".strip(" ·")
+    dm = "BTMEDYA.COM.TR"
+    # Boyut kısa kenara göre: dikey kartta H'ye göre ölçülünce künye ile alan
+    # adı sağda çakışıyordu. Künye, alan adının bıraktığı genişliğe sığar.
+    kisa = min(W, H)
+    sf = f_sg(max(14, int(kisa * 0.028)))
+    dm_gen = int(d.textlength(dm, font=sf))
+    kf = sigdir(d, sol, f_mr, W - 2 * KEN - dm_gen - 28, max(13, int(kisa * 0.026)), 11)
+    kb = d.textbbox((0, 0), sol, font=kf)
+    kunye_y = H - int(H * 0.035) - (kb[3] - kb[1])
+    golgeli_yazi(im, (ic_x, kunye_y - kb[1]), sol, kf, (223, 230, 240), 1)
+    db = d.textbbox((0, 0), dm, font=sf)
+    golgeli_yazi(im, (W - KEN - (db[2] - db[0]), kunye_y - db[1]), dm, sf, SARI_M, 1)
+
+    # --- Kapak v3 katmanları (alttan üste) ---
+    km = kapak_metni(h)
+    metin_gen = ic_gen - (halka_cap if halka else 0)
+    olcek = 0.74 if dikey else 1.0
+    bosluk_y = int(H * 0.014)
+    y_alt = kunye_y - int(H * 0.022)
+
+    # Vurgu satırı: büyük SARI, tek satır.
+    if km.get("vurgu"):
+        vm = buyuk(km["vurgu"])
+        vf = sigdir(d, vm, f_baslik, metin_gen, int(H * 0.098 * olcek), int(H * 0.042 * olcek))
+        if d.textlength(vm, font=vf) > metin_gen:  # sığmıyorsa iki satır
+            vsat = sar(d, vm, vf, metin_gen)[:2]
+        else:
+            vsat = [vm]
+        for s in reversed(vsat):
+            vb = d.textbbox((0, 0), s, font=vf)
+            y_alt -= (vb[3] - vb[1])
+            golgeli_yazi(im, (ic_x, y_alt - vb[1]), s, vf, SARI_M, max(3, int(vf.size * 0.045)))
+            y_alt -= int(vf.size * 0.10)
+        y_alt -= bosluk_y
+
+    # Ana satır: en büyük BEYAZ, en fazla 2 satır (dikeyde 3).
+    ana = buyuk(km.get("ana") or h["baslik"])
+    azami = 3 if dikey else 2
+    punto = int(H * 0.118 * olcek)
+    while punto > int(H * 0.045 * olcek):
+        if len(sar(d, ana, f_baslik(punto), metin_gen)) <= azami:
+            break
+        punto -= 2
+    bf = f_baslik(punto)
+    satirlar = sar(d, ana, bf, metin_gen)[:azami]
+    sat_y = int(punto * 0.98)
+    y_alt -= len(satirlar) * sat_y
+    y = y_alt
+    for s in satirlar:
+        golgeli_yazi(im, (ic_x, y), s, bf, INK, max(3, int(punto * 0.045)))
+        y += sat_y
+    y_alt -= bosluk_y
+
+    # Spot: başlıkla aynı kaynak haberden gelen kısa bağlam satırı.
+    # Kaynak kontrollü üretildiği için burada yeniden yazılmaz; yalnızca
+    # kapak okunabilirliği için 150 karaktere ve üç satıra sınırlandırılır.
+    spot = re.sub(r"\s+", " ", str(h.get("spot") or h.get("excerpt") or "")).strip()[:150]
+    if spot:
+        sf = f_baslik(max(22, int(H * 0.035 * olcek)))
+        ss = sar(d, spot, sf, metin_gen)[:3]
+        for s in reversed(ss):
+            sb = d.textbbox((0, 0), s, font=sf)
+            y_alt -= (sb[3] - sb[1])
+            golgeli_yazi(im, (ic_x, y_alt - sb[1]), s, sf, (238, 243, 248), max(2, int(sf.size * 0.035)))
+            y_alt -= int(sf.size * 0.10)
+        y_alt -= bosluk_y
+
+    # Kanca: KIRMIZI kutu, beyaz. Fotoğrafsız kapakta rakam zaten üstte dev
+    # sarı basılı; tekrar edilmez.
+    pad_k = (int(H * 0.022), int(H * 0.012))
+    if km.get("kanca") and foto_var:
+        kt = buyuk(km["kanca"])
+        kfnt = sigdir(d, kt, f_baslik, metin_gen - 2 * pad_k[0], int(H * 0.084 * olcek), int(H * 0.036 * olcek))
+        _, kh = bant_olcu(d, kt, kfnt, pad_k)
+        y_alt -= kh
+        bant(im, ic_x, y_alt, kt, kfnt, KIRMIZI_M, INK, pad_k)
+        y_alt -= bosluk_y
+
+    # Üst bant: SARI, koyu yazı; merak/bağlam satırı (cümle düzeni).
+    if km.get("ust"):
+        ut = km["ust"]
+        pad_u = (int(H * 0.020), int(H * 0.011))
+        ufnt = sigdir(d, ut, f_baslik, metin_gen - 2 * pad_u[0], int(H * 0.062 * olcek), int(H * 0.030 * olcek))
+        _, uh = bant_olcu(d, ut, ufnt, pad_u)
+        y_alt -= uh
+        bant(im, ic_x, y_alt, ut, ufnt, SARI_M, KOYU_YAZI, pad_u)
+
+    os.makedirs(os.path.dirname(cikti), exist_ok=True)
+    if bicim == "JPEG":
+        im.save(cikti, "JPEG", quality=88, optimize=True, progressive=True)
+    else:
+        im.save(cikti, "WEBP", quality=90, method=6)
+    return os.path.getsize(cikti)
+
+
+def manset_kaynagi(h, kareler=None):
+    """Plan kaydindan manset kapaginin gorsel kaynagini cozer. None donerse
+    kayit manset kapagina uygun degildir (gercek olmayan havuz karesi)."""
+    if h.get("temsili"):
+        return {"temsili_yolu": os.path.join(KOK, h["temsili"]["dosya"])}
+    kareler = kareler if kareler is not None else havuz()
+    kare = kareler.get(h.get("foto") or "")
+    if kare and kare.get("gercek"):
+        return {"portre": (os.path.join(KOK, kare["yol"]), kare.get("ust", 0.30))}
+    if h.get("vurgu") and not h.get("foto"):
+        return {}
+    return None
+
+
+def manset_sosyal(h, cikti, **kaynak):
+    """Ayni manset dilinde 4:5 (1080x1350) JPEG sosyal kart. Instagram webp
+    kabul etmez; akista 4:5 en buyuk alani kaplar."""
+    global W, H
+    eski = (W, H)
+    W, H = 1080, 1350
+    try:
+        return manset_karti(h, cikti, bicim="JPEG", **kaynak)
+    finally:
+        W, H = eski
+
+
+def _kategori_plakalari():
+    """Plaka adları tek kaynaktan (src/kategori-sistemi.js -> kategoriler.json)."""
+    with open(os.path.join(KOK, "public", "data", "kategoriler.json"), encoding="utf-8") as f:
+        return {k["anahtar"]: k["ad"] for k in json.load(f)["kategoriler"]}
+
+
+KATEGORI_PLAKALARI = _kategori_plakalari()
+
+
+def kategori_plakalari():
+    """Sabah Masasi'nin fotografsiz haberlerine gecici kapak. Eski plakalar
+    her habere ayni "gunun one cikan gelismesi" cumlesini basiyordu; haber
+    hakkinda bir sey soylemeyen cumle yanlis beyana yakindi. Plaka yalniz
+    kategori adini ve kaynagini tasir; habere ozel manset sonra uretilir."""
+    hedef = os.path.join(KOK, "public", "assets", "kategori-kapak")
+    for anahtar, ad in KATEGORI_PLAKALARI.items():
+        h = {"baslik": ad, "kategori": "BTMEDYA HABER MERKEZİ", "altbilgi": "BTMEDYA · kategori grafiği"}
+        manset_karti(h, os.path.join(hedef, anahtar + ".webp"))
+        manset_sosyal(h, os.path.join(hedef, anahtar + "-sosyal.jpg"))
+        print("  plaka", anahtar)
 
 
 def plan():
@@ -611,6 +1068,9 @@ def kaynak_dosyasi(kareler, plan_kayitlari):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--kategori"]:
+        kategori_plakalari()
+        raise SystemExit(0)
     istenen = set(sys.argv[1:])
     hedef = os.path.join(KOK, "public", "assets", "haber-kapak")
     n = fotolu = 0
@@ -620,13 +1080,13 @@ if __name__ == "__main__":
             continue
         if h.get("temsili"):
             foto = os.path.join(KOK, h["temsili"]["dosya"])
-            boyut = kanal_karti(h, foto, os.path.join(hedef, h["slug"] + ".webp"))
+            boyut = manset_karti(h, os.path.join(hedef, h["slug"] + ".webp"), temsili_yolu=foto)
             fb = kanal_karti_foto(h, foto, os.path.join(hedef, h["slug"] + "-foto.webp"))
             n += 1
             print(f"  T {h['slug'][:40]:42} {boyut/1024:>5.0f} KB + kart {fb/1024:>4.0f} KB")
             continue
         if h.get("vurgu"):
-            boyut = bilgi_karti(h, os.path.join(hedef, h["slug"] + ".webp"))
+            boyut = manset_karti(h, os.path.join(hedef, h["slug"] + ".webp"))
             fb = bilgi_karti_foto(h, os.path.join(hedef, h["slug"] + "-foto.webp"))
             n += 1
             print(f"  B {h['slug'][:40]:42} {boyut/1024:>5.0f} KB + kart {fb/1024:>4.0f} KB")
@@ -635,7 +1095,11 @@ if __name__ == "__main__":
         if h.get("foto") and not kare:
             raise SystemExit(f"{h['slug']}: '{h['foto']}' kapak karesi havuzda yok.")
         foto = os.path.join(KOK, kare["yol"]) if kare else None
-        boyut = kapak(h["baslik"], h["kategori"], h["altbilgi"],
+        if kare and kare.get("gercek"):
+            # Muhabirin kendi gercek karesi: manset kapaginda sag serit.
+            boyut = manset_karti(h, os.path.join(hedef, h["slug"] + ".webp"), portre=(foto, kare.get("ust", 0.30)))
+        else:
+          boyut = kapak(h["baslik"], h["kategori"], h["altbilgi"],
                       os.path.join(hedef, h["slug"] + ".webp"),
                       foto=foto, video=h.get("video", False),
                       ust=kare.get("ust", 0.30) if kare else 0.30,
